@@ -403,7 +403,8 @@ export default function useBooth() {
         }
       } catch (err) {
         if (captureSequenceRef.current !== sequence || step !== 'LIVE_VIEW') return;
-        setError(err.message || 'Capture failed.');
+        const cleanMsg = (err?.message || 'Capture failed.').replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '');
+        setError(cleanMsg);
         setIsCapturing(false);
       }
     };
@@ -474,7 +475,8 @@ export default function useBooth() {
       setStep('REVIEW_SHOTS');
     } catch (err) {
       if (captureSequenceRef.current !== sequence) return;
-      setError(err.message || 'Retake failed.');
+      const cleanMsg = (err?.message || 'Retake failed.').replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '');
+      setError(cleanMsg);
       setRetakingIdx(null);
       retakeStartedRef.current = null;
     }
@@ -791,7 +793,7 @@ export default function useBooth() {
 
   const isCounting = countdown !== null;
   const isRetaking = retakingIdx !== null;
-  const captureDisabled = isCapturing || isProcessing || (mode === 'webcam' && !isStreamReady);
+  const captureDisabled = isCapturing || isProcessing || (mode === 'webcam' && !isStreamReady) || (mode === 'dslr' && !digiCamControlAvailable);
   const activeCss = FILTERS.find(f => f.id === activeFilter)?.css || 'none';
   const visibleBuiltins = builtinTemplates.filter(t => !hiddenBuiltins.includes(t.id));
   const allVisibleTpls = [

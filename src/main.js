@@ -1,7 +1,7 @@
 const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const path = require('node:path');
 const dotenv = require('dotenv');
-const { exec, execFile } = require('child_process');
+const { exec, execFile, spawn } = require('child_process');
 const http = require('http');
 const express = require('express');
 const os = require('os');
@@ -19,9 +19,11 @@ let cloudConfig = { cloudName: '', apiKey: '', apiSecret: '', hasExplicitCredent
 let cloudClientConfigured = false;
 const PORT = 3001;
 let DIGI_CAM_DIR = null;
-const DIGI_WS_URL = 'http://localhost:5513/?slc=capture';
+const DIGI_WS_BASE = 'http://localhost:5513';
 let DIGI_CMD = '';
 let DIGI_REMOTE = '';
+let activeDslrProcess = null;
+let dslrCaptureLock = Promise.resolve();
 let mainWindow = null;
 const HIGH_QUALITY_JPEG = { quality: 98, chromaSubsampling: '4:4:4' };
 const HIGH_QUALITY_RESIZE = { kernel: sharp.kernel.lanczos3 };
@@ -342,12 +344,12 @@ function configurePaths() {
   const defaultOutput = fs.existsSync('D:\\') ? preferred : path.join(app.getPath('pictures'), 'PhotoBooth_Output');
   OUTPUT_DIR = saved.outputDir || defaultOutput;
   const candidates = [
+    saved.digiCamControlPath,
     'D:\\Program Files\\digiCamControl',
     'C:\\Program Files (x86)\\digiCamControl',
     'C:\\Program Files\\digiCamControl',
-  ];
+  ].filter(Boolean);
   DIGI_CAM_DIR = candidates
-    .map(dir => saved.digiCamControlPath === dir ? saved.digiCamControlPath : dir)
     .find(dir => fs.existsSync(path.join(dir, 'CameraControlCmd.exe'))
       && fs.existsSync(path.join(dir, 'CameraControlRemoteCmd.exe'))) || null;
   updateDigiCommands();
@@ -604,8 +606,8 @@ function saveSettings() {
 }
 
 function updateDigiCommands() {
-  DIGI_CMD = DIGI_CAM_DIR ? `"${path.join(DIGI_CAM_DIR, 'CameraControlCmd.exe')}"` : '';
-  DIGI_REMOTE = DIGI_CAM_DIR ? `"${path.join(DIGI_CAM_DIR, 'CameraControlRemoteCmd.exe')}"` : '';
+  DIGI_CMD = DIGI_CAM_DIR ? path.join(DIGI_CAM_DIR, 'CameraControlCmd.exe') : '';
+  DIGI_REMOTE = DIGI_CAM_DIR ? path.join(DIGI_CAM_DIR, 'CameraControlRemoteCmd.exe') : '';
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -828,58 +830,398 @@ async function processLandscapeGrid(rawFilepaths, templatePath, outWidth, outHei
 }
 
 // ─── Fast DSLR trigger ────────────────────────────────────────────────────────
-// 1. Try digiCamControl's built-in webserver (instant — no cold start)
-// 2. Try CameraControlRemoteCmd.exe (talks to running instance)
-// 3. Fall back to CameraControlCmd.exe (spawns full process, ~2-3 s)
-function triggerDslrCapture(rawFilepath) {
+// 1. If digiCamControl GUI webserver (localhost:5513) is active, use it directly.
+// 2. Else if CameraControl.exe GUI is running, talk to it via CameraControlRemoteCmd.exe.
+// 3. Otherwise invoke CameraControlCmd.exe directly with explicit /folder + /filename,
+//    non-blocking stdio, hard timeout cleanup, and /capturenoaf fallback.
+const RAW_IMAGE_EXT_RE = /\.(nef|cr2|cr3|arw|dng|orf|raf|rw2)$/i;
+const JPEG_IMAGE_EXT_RE = /\.(jpe?g)$/i;
+
+function killProcessTree(child) {
+  if (!child || !child.pid) return;
+  try { child.kill('SIGKILL'); } catch (_) {}
+  if (process.platform === 'win32') {
+    try {
+      execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
+    } catch (_) {}
+  }
+}
+
+function runDslrExecutable(exePath, args, timeoutMs = 20000) {
   return new Promise((resolve, reject) => {
-    if (!DIGI_CAM_DIR) {
-      return reject(new Error('digiCamControl was not found. Choose its installation folder in Operator Settings before using DSLR mode.'));
-    }
-    // Attempt 1: webserver GET
-    const req = http.get(DIGI_WS_URL, (res) => {
-      res.resume(); // drain
-      if (res.statusCode < 400) {
-        console.log('[DSLR] Triggered via webserver');
-        // Give digiCamControl a moment to write the file then verify
-        waitForFile(rawFilepath, resolve, reject);
-      } else {
-        tryRemoteCmd();
-      }
+    let settled = false;
+    let stdout = '';
+    let stderr = '';
+    const child = spawn(exePath, args, {
+      shell: false,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
-    req.setTimeout(1500, () => { req.destroy(); tryRemoteCmd(); });
-    req.on('error', tryRemoteCmd);
+    activeDslrProcess = child;
 
-    // Attempt 2: RemoteCmd
-    function tryRemoteCmd() {
-      console.warn('[DSLR] Webserver unreachable, trying RemoteCmd…');
-      const cmd = `${DIGI_REMOTE} /c capture /filename "${rawFilepath}"`;
-      exec(cmd, { timeout: 8000 }, (err) => {
-        if (!err && fs.existsSync(rawFilepath)) {
-          console.log('[DSLR] Triggered via RemoteCmd');
-          return resolve(rawFilepath);
-        }
-        tryFullCmd();
-      });
-    }
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      if (activeDslrProcess === child) activeDslrProcess = null;
+      killProcessTree(child);
+      const err = new Error(`Timed out after ${Math.round(timeoutMs / 1000)}s`);
+      err.timedOut = true;
+      err.stdout = stdout;
+      err.stderr = stderr;
+      reject(err);
+    }, timeoutMs);
 
-    // Attempt 3: full CameraControlCmd
-    function tryFullCmd() {
-      console.warn('[DSLR] RemoteCmd failed, falling back to CameraControlCmd…');
-      const cmd = `${DIGI_CMD} /capture /filename "${rawFilepath}"`;
-      exec(cmd, { timeout: 20000 }, (err) => {
-        if (err) return reject(new Error('DSLR capture failed: ' + err.message));
-        resolve(rawFilepath);
-      });
-    }
+    child.stdout?.on('data', chunk => { stdout += chunk.toString(); });
+    child.stderr?.on('data', chunk => { stderr += chunk.toString(); });
+
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (activeDslrProcess === child) activeDslrProcess = null;
+      err.stdout = stdout;
+      err.stderr = stderr;
+      reject(err);
+    });
+
+    child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (activeDslrProcess === child) activeDslrProcess = null;
+      resolve({ code, stdout, stderr });
+    });
   });
 }
 
-// Poll for a file to appear (for webserver trigger which is fire-and-forget)
-function waitForFile(filePath, resolve, reject, tries = 0) {
-  if (fs.existsSync(filePath)) return resolve(filePath);
-  if (tries > 30) return reject(new Error('DSLR: file never appeared after capture'));
-  setTimeout(() => waitForFile(filePath, resolve, reject, tries + 1), 200);
+function httpGetText(url, timeoutMs = 1500) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const req = http.get(url, (res) => {
+      let body = '';
+      res.on('data', chunk => { body += chunk.toString(); });
+      res.on('end', () => {
+        if (settled) return;
+        settled = true;
+        resolve({ statusCode: res.statusCode || 0, body });
+      });
+    });
+    req.setTimeout(timeoutMs, () => {
+      if (settled) return;
+      settled = true;
+      req.destroy();
+      reject(new Error('HTTP request timed out'));
+    });
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+  });
+}
+
+function isDigiGuiRunning() {
+  if (process.platform !== 'win32') return Promise.resolve(false);
+  return new Promise((resolve) => {
+    execFile('tasklist', ['/FI', 'IMAGENAME eq CameraControl.exe', '/NH'], { timeout: 2500, windowsHide: true }, (err, stdout) => {
+      if (err || !stdout) return resolve(false);
+      resolve(/CameraControl\.exe/i.test(stdout));
+    });
+  });
+}
+
+function parseDslrErrorOutput(output) {
+  const text = String(output || '');
+  if (/no connected device|no camera (?:is )?connected|no camera was found/i.test(text)) {
+    return {
+      noCamera: true,
+      message: 'No DSLR camera detected by digiCamControl. Check the USB cable, power the camera ON, and close other camera apps (Windows Photos, Nikon/Canon utilities).',
+    };
+  }
+  if (/TakePictureCard|SD card is full/i.test(text)) {
+    return {
+      fatal: true,
+      message: 'DSLR capture failed: check if the camera SD card is full or locked.',
+    };
+  }
+  if (/Transfer error/i.test(text)) {
+    return {
+      fatal: true,
+      message: 'DSLR photo transfer failed over USB. Check the cable connection and camera USB/transfer settings.',
+    };
+  }
+  if (/Timeout Error \(is the GUI running\?\)/i.test(text)) {
+    return { guiUnavailable: true, message: 'digiCamControl GUI is not responding.' };
+  }
+  if (/Error occurred while capturing photo|Error capture|Capture error|response:error/i.test(text)) {
+    const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    return {
+      captureFailed: true,
+      message: lines[lines.length - 1] || 'DSLR capture failed.',
+    };
+  }
+  return null;
+}
+
+function tryResolveImageCandidate(candidatePath, rawFilepath) {
+  if (!candidatePath || !fs.existsSync(candidatePath)) return false;
+  try {
+    const stat = fs.statSync(candidatePath);
+    if (!stat.isFile() || stat.size === 0) return false;
+    if (path.resolve(candidatePath) !== path.resolve(rawFilepath)) {
+      fs.copyFileSync(candidatePath, rawFilepath);
+    }
+    return fs.existsSync(rawFilepath) && fs.statSync(rawFilepath).size > 0;
+  } catch {
+    return false;
+  }
+}
+
+function resolveCapturedFile(rawFilepath, startedAtMs, extraDirs = [], hintPaths = [], beforeFiles = null) {
+  if (tryResolveImageCandidate(rawFilepath, rawFilepath)) return rawFilepath;
+
+  const baseNoExt = rawFilepath.replace(/\.[^.]+$/, '');
+  const variantCandidates = [
+    `${baseNoExt}.JPG`,
+    `${baseNoExt}.jpeg`,
+    `${baseNoExt}.JPEG`,
+    `${rawFilepath}.jpg`,
+    `${rawFilepath}.JPG`,
+  ];
+  for (const candidate of variantCandidates) {
+    if (tryResolveImageCandidate(candidate, rawFilepath)) return rawFilepath;
+  }
+
+  for (const hint of hintPaths) {
+    if (!hint || typeof hint !== 'string') continue;
+    const cleaned = hint.trim().replace(/^["']|["']$/g, '');
+    if (JPEG_IMAGE_EXT_RE.test(cleaned) && tryResolveImageCandidate(cleaned, rawFilepath)) {
+      return rawFilepath;
+    }
+    for (const dir of [path.dirname(rawFilepath), ...extraDirs]) {
+      if (!dir) continue;
+      const joined = path.join(dir, path.basename(cleaned));
+      if (JPEG_IMAGE_EXT_RE.test(joined) && tryResolveImageCandidate(joined, rawFilepath)) {
+        return rawFilepath;
+      }
+    }
+  }
+
+  const outputDir = path.dirname(rawFilepath);
+  const dirsToScan = [...new Set([outputDir, ...extraDirs].filter(Boolean))];
+  const freshJpegs = [];
+  let sawFreshRawOnly = false;
+  for (const dir of dirsToScan) {
+    let entries;
+    try { entries = fs.readdirSync(dir); } catch { continue; }
+    const isOutputDir = path.resolve(dir) === path.resolve(outputDir);
+    for (const entry of entries) {
+      const fullPath = path.join(dir, entry);
+      if (beforeFiles && beforeFiles.has(fullPath)) continue;
+      if (isOutputDir && /^(raw_|strip_|thumb_|print_)/i.test(entry)) continue;
+      let stat;
+      try { stat = fs.statSync(fullPath); } catch { continue; }
+      if (!stat.isFile() || stat.size === 0 || stat.mtimeMs < startedAtMs - 2000) continue;
+      if (JPEG_IMAGE_EXT_RE.test(entry)) {
+        freshJpegs.push({ fullPath, mtimeMs: stat.mtimeMs });
+      } else if (RAW_IMAGE_EXT_RE.test(entry)) {
+        sawFreshRawOnly = true;
+      }
+    }
+  }
+
+  if (freshJpegs.length > 0) {
+    freshJpegs.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    if (tryResolveImageCandidate(freshJpegs[0].fullPath, rawFilepath)) {
+      return rawFilepath;
+    }
+  }
+
+  if (sawFreshRawOnly) {
+    throw new Error('DSLR saved a RAW image instead of JPEG. Set your camera image quality to JPEG (or RAW + JPEG).');
+  }
+  return null;
+}
+
+async function waitForCapturedFile(rawFilepath, startedAtMs, extraDirs = [], getHintPaths = null, maxWaitMs = 8000, beforeFiles = null) {
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    let hints = [];
+    if (typeof getHintPaths === 'function') {
+      try { hints = (await getHintPaths()) || []; } catch (_) {}
+    }
+    const found = resolveCapturedFile(rawFilepath, startedAtMs, extraDirs, hints, beforeFiles);
+    if (found) return found;
+    await new Promise(r => setTimeout(r, 250));
+  }
+  return null;
+}
+
+function snapshotDirFiles(dirs) {
+  const set = new Set();
+  for (const dir of dirs) {
+    if (!dir) continue;
+    try {
+      for (const entry of fs.readdirSync(dir)) {
+        set.add(path.join(dir, entry));
+      }
+    } catch (_) {}
+  }
+  return set;
+}
+
+async function triggerViaWebserver(rawFilepath, startedAt) {
+  let sessionData = null;
+  try {
+    const probe = await httpGetText(`${DIGI_WS_BASE}/session.json`, 700);
+    if (probe.statusCode >= 400) return { available: false };
+    try { sessionData = JSON.parse(probe.body); } catch (_) {}
+  } catch {
+    return { available: false };
+  }
+
+  const extraDirs = sessionData?.Folder ? [sessionData.Folder] : [];
+  const beforeFiles = snapshotDirFiles([path.dirname(rawFilepath), ...extraDirs]);
+  try {
+    await httpGetText(`${DIGI_WS_BASE}/?slc=set&param1=session.useoriginalfilename&param2=false`, 1200);
+  } catch (_) {}
+
+  const captureUrl = `${DIGI_WS_BASE}/?slc=capture&param1=${encodeURIComponent(rawFilepath)}`;
+  let resp = await httpGetText(captureUrl, 16000);
+  let parsedErr = parseDslrErrorOutput(resp.body);
+  if (parsedErr?.noCamera || parsedErr?.fatal) {
+    throw new Error(parsedErr.message);
+  }
+  if (parsedErr?.captureFailed) {
+    const noAfUrl = `${DIGI_WS_BASE}/?slc=capturenoaf&param1=${encodeURIComponent(rawFilepath)}`;
+    resp = await httpGetText(noAfUrl, 16000);
+    parsedErr = parseDslrErrorOutput(resp.body);
+    if (parsedErr?.noCamera || parsedErr?.fatal) throw new Error(parsedErr.message);
+  }
+
+  const file = await waitForCapturedFile(rawFilepath, startedAt, extraDirs, async () => {
+    try {
+      const r = await httpGetText(`${DIGI_WS_BASE}/?slc=get&param1=lastcaptured`, 1000);
+      return [r.body];
+    } catch {
+      return [];
+    }
+  }, 8000, beforeFiles);
+
+  if (!file) {
+    throw new Error('DSLR shutter was triggered via digiCamControl, but no JPEG photo arrived. Check camera transfer mode and JPEG quality.');
+  }
+  console.log('[DSLR] Captured via webserver:', file);
+  return { available: true, file };
+}
+
+async function triggerViaRemoteCmd(rawFilepath, startedAt) {
+  const beforeFiles = snapshotDirFiles([path.dirname(rawFilepath)]);
+  const runRemote = (cmdArgs) => runDslrExecutable(DIGI_REMOTE, cmdArgs, 18000);
+  let res = await runRemote(['/c', 'set session.useoriginalfilename false', '/c', `capture ${rawFilepath}`]);
+  let combined = `${res.stdout}\n${res.stderr}`;
+  let parsedErr = parseDslrErrorOutput(combined);
+  if (parsedErr?.guiUnavailable) return { guiUnavailable: true };
+  if (parsedErr?.noCamera || parsedErr?.fatal) throw new Error(parsedErr.message);
+
+  let found = resolveCapturedFile(rawFilepath, startedAt, [], [], beforeFiles);
+  if (!found && parsedErr?.captureFailed) {
+    res = await runRemote(['/c', 'set session.useoriginalfilename false', '/c', `capturenoaf ${rawFilepath}`]);
+    combined = `${res.stdout}\n${res.stderr}`;
+    parsedErr = parseDslrErrorOutput(combined);
+    if (parsedErr?.noCamera || parsedErr?.fatal) throw new Error(parsedErr.message);
+  }
+
+  if (!found) {
+    found = await waitForCapturedFile(rawFilepath, startedAt, [], async () => {
+      try {
+        const last = await runDslrExecutable(DIGI_REMOTE, ['/c', 'get lastcaptured'], 2500);
+        return last.stdout.split(/\r?\n/);
+      } catch {
+        return [];
+      }
+    }, 6000, beforeFiles);
+  }
+
+  if (!found) {
+    throw new Error('digiCamControl GUI did not produce a JPEG photo. Check that the camera can focus/shoot and is set to JPEG.');
+  }
+  console.log('[DSLR] Captured via RemoteCmd:', found);
+  return { file: found };
+}
+
+async function triggerViaCmd(rawFilepath, startedAt) {
+  const folder = path.dirname(rawFilepath);
+  const beforeFiles = snapshotDirFiles([folder]);
+  const runCapture = async (captureFlag) => {
+    try {
+      return await runDslrExecutable(DIGI_CMD, ['/folder', folder, '/filename', rawFilepath, captureFlag], 20000);
+    } catch (err) {
+      if (err.timedOut) {
+        const lateFile = resolveCapturedFile(rawFilepath, startedAt, [folder], [], beforeFiles);
+        if (lateFile) return { code: 0, stdout: err.stdout || '', stderr: err.stderr || '' };
+        throw new Error('DSLR capture timed out after 20s. If the camera cannot autofocus in low light, switch the lens to MF or ensure no other camera app is open.');
+      }
+      throw new Error('DSLR capture failed: ' + err.message);
+    }
+  };
+
+  let res = await runCapture('/capture');
+  let combined = `${res.stdout}\n${res.stderr}`;
+  let parsedErr = parseDslrErrorOutput(combined);
+  if (parsedErr?.noCamera || parsedErr?.fatal) {
+    throw new Error(parsedErr.message);
+  }
+
+  const hintPaths = [];
+  const transferMatch = combined.match(/Transfer done\s*:\s*(.+)/i);
+  if (transferMatch?.[1]) hintPaths.push(transferMatch[1].trim());
+
+  let found = resolveCapturedFile(rawFilepath, startedAt, [folder], hintPaths, beforeFiles);
+  if (!found) {
+    console.warn('[DSLR] /capture did not produce image; retrying with /capturenoaf…');
+    res = await runCapture('/capturenoaf');
+    combined = `${res.stdout}\n${res.stderr}`;
+    parsedErr = parseDslrErrorOutput(combined);
+    if (parsedErr?.noCamera || parsedErr?.fatal) {
+      throw new Error(parsedErr.message);
+    }
+    const retryMatch = combined.match(/Transfer done\s*:\s*(.+)/i);
+    if (retryMatch?.[1]) hintPaths.push(retryMatch[1].trim());
+    found = resolveCapturedFile(rawFilepath, startedAt, [folder], hintPaths, beforeFiles);
+  }
+
+  if (!found) {
+    const tail = combined.split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(-2).join(' — ');
+    throw new Error(tail ? `DSLR did not save a photo (${tail})` : 'DSLR did not save a photo. Check USB connection, camera mode, and JPEG quality.');
+  }
+  console.log('[DSLR] Captured via CameraControlCmd:', found);
+  return found;
+}
+
+async function triggerDslrCaptureOnce(rawFilepath) {
+  if (!DIGI_CAM_DIR || !fs.existsSync(DIGI_CMD)) {
+    throw new Error('digiCamControl was not found. Choose its installation folder in Settings → Storage & System before using DSLR mode.');
+  }
+  const targetDir = path.dirname(rawFilepath);
+  if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
+  const startedAt = Date.now();
+
+  const wsResult = await triggerViaWebserver(rawFilepath, startedAt);
+  if (wsResult.available) return wsResult.file;
+
+  if (await isDigiGuiRunning() && fs.existsSync(DIGI_REMOTE)) {
+    const remoteResult = await triggerViaRemoteCmd(rawFilepath, startedAt);
+    if (!remoteResult.guiUnavailable) return remoteResult.file;
+  }
+
+  return triggerViaCmd(rawFilepath, startedAt);
+}
+
+function triggerDslrCapture(rawFilepath) {
+  const run = dslrCaptureLock.then(() => triggerDslrCaptureOnce(rawFilepath));
+  dslrCaptureLock = run.catch(() => {});
+  return run;
 }
 
 // ─── Electron boilerplate ─────────────────────────────────────────────────────
@@ -1836,6 +2178,13 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
+});
+
+app.on('before-quit', () => {
+  if (activeDslrProcess) {
+    killProcessTree(activeDslrProcess);
+    activeDslrProcess = null;
+  }
 });
 
 app.on('window-all-closed', () => {

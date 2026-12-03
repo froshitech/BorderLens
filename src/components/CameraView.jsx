@@ -8,7 +8,7 @@ import {
 } from '@solar-icons/react';
 
 export default function CameraView({
-  mode, videoRef, mirror, isStreamReady, isCapturing, isCounting, countdown,
+  mode, videoRef, mirror, isStreamReady, digiCamControlAvailable = true, isCapturing, isCounting, countdown,
   shotCount, capturedCount, currentShotIdx, retakingIdx, captureDisabled, onStart, onBack, error, rawFrames = [],
 }) {
   useEffect(() => {
@@ -65,11 +65,30 @@ export default function CameraView({
           <video ref={videoRef} autoPlay playsInline className="live-video"
             style={{ filter: 'none', transform: mirror ? 'scaleX(-1)' : 'none' }} />
         ) : (
-          <div className="live-dslr-bg">
-            <div className="dslr-icon" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <CameraLinearIcon size={52} color="var(--accent)" />
-            </div>
-            <p>DSLR Ready</p>
+          <div className={`live-dslr-bg ${isCapturing && !isCounting ? 'live-dslr-bg--capturing' : ''}`}>
+            {isCapturing && !isCounting ? (
+              <>
+                <div className="spinner-large" />
+                <p>Capturing Shot {Math.min(currentShotIdx + 1, shotCount)} of {shotCount}…</p>
+                <small className="live-dslr-subtext">Triggering DSLR shutter and transferring photo…</small>
+              </>
+            ) : !digiCamControlAvailable ? (
+              <>
+                <div className="dslr-icon" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <CameraLinearIcon size={52} color="var(--red)" />
+                </div>
+                <p>digiCamControl Not Found</p>
+                <small className="live-dslr-subtext">Choose your digiCamControl folder in Settings → Storage &amp; System.</small>
+              </>
+            ) : (
+              <>
+                <div className="dslr-icon" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <CameraLinearIcon size={52} color="var(--accent)" />
+                </div>
+                <p>DSLR Ready</p>
+                <small className="live-dslr-subtext">Ready via digiCamControl</small>
+              </>
+            )}
           </div>
         )}
         {!isStreamReady && mode === 'webcam' && (
@@ -100,9 +119,9 @@ export default function CameraView({
         {isCapturing && !isCounting && shotCount > 1 && (
           <ShotProgress shotCount={shotCount} capturedCount={capturedCount} currentShotIdx={currentShotIdx} />
         )}
+        {error && <div className="live-error-bar">{error}</div>}
       </div>
       <CapturedShotsSidebar shotCount={shotCount} frames={rawFrames} />
-      {error && <div className="live-error-bar">{error}</div>}
     </div>
   );
 }
