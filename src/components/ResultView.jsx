@@ -14,7 +14,8 @@ import PrintOptionsModal from './PrintOptionsModal.jsx';
 
 export default function ResultView({ resultPhotoUrl, resultShareUrl, resultLoopUrl, resultReelUrl, rawFrames, activeCss,
   template, resultFilename, isPrinting, printRecord = null, onPrint, paperType = 'matte', onPaperTypeChange, printQuality = 'high', onPrintQualityChange,
-  stripLayout = 'dual', onStripLayoutChange, onNewSession, onLightbox, cloudQrMode = 'local' }) {
+  stripLayout = 'dual', onStripLayoutChange, onNewSession, onLightbox, cloudQrMode = 'local',
+  onCloudUploadSuccess, onCloudUploadFail }) {
   const [cloudShareUrl, setCloudShareUrl] = useState(null);
   const [cloudLoading, setCloudLoading] = useState(false);
   const [cloudError, setCloudError] = useState(null);
@@ -27,8 +28,14 @@ export default function ResultView({ resultPhotoUrl, resultShareUrl, resultLoopU
     if (cloudQrMode !== 'cloud' || !sessionId) { setCloudShareUrl(null); setCloudError(null); return undefined; }
     setCloudLoading(true);
     window.electronAPI.uploadSessionCloud(sessionId)
-      .then(result => { if (!cancelled) setCloudShareUrl(result.cloudShareUrl); })
-      .catch(error => { if (!cancelled) setCloudError(error.message); })
+      .then(result => {
+        if (!cancelled) setCloudShareUrl(result.cloudShareUrl);
+        onCloudUploadSuccess?.(sessionId);
+      })
+      .catch(error => {
+        if (!cancelled) setCloudError(error.message);
+        onCloudUploadFail?.(sessionId, error.message);
+      })
       .finally(() => { if (!cancelled) setCloudLoading(false); });
     return () => { cancelled = true; };
   }, [cloudQrMode, sessionId]);
@@ -61,7 +68,7 @@ export default function ResultView({ resultPhotoUrl, resultShareUrl, resultLoopU
             {cloudLoading ? (
               <><CloudLinearIcon size={15} /> Generating Online QR…</>
             ) : cloudError ? (
-              <><WiFiLinearIcon size={15} /> Local Wi-Fi QR (Offline Fallback): {cloudError}</>
+              <><WiFiLinearIcon size={15} /> Offline — Queued for Cloud Sync (Local Wi-Fi QR active)</>
             ) : cloudQrMode === 'cloud' ? (
               <><EarthLinearIcon size={15} /> Online QR (Works on Mobile Data • 7-Day Link)</>
             ) : (

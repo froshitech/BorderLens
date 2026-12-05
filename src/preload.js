@@ -40,6 +40,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getFileAsDataUrl:(filename) => ipcRenderer.invoke('get-file-as-dataurl', filename),
   getBuiltinTemplates: ()     => ipcRenderer.invoke('get-builtin-templates'),
   getSettings:          ()     => ipcRenderer.invoke('get-settings'),
+  pickBrandLogo:        ()     => ipcRenderer.invoke('pick-brand-logo'),
+  saveEventBranding:    (cfg)  => ipcRenderer.invoke('save-event-branding', cfg),
   getCloudStatus:      () => ipcRenderer.invoke('get-cloud-status'),
   getCloudConfig:      () => ipcRenderer.invoke('get-cloud-config'),
   saveCloudConfig:     (config) => ipcRenderer.invoke('save-cloud-config', config),
@@ -48,6 +50,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   uploadSessionCloud:  (sessionId) => ipcRenderer.invoke('upload-session-cloud', sessionId),
   selectOutputFolder:   ()     => ipcRenderer.invoke('select-output-folder'),
   openOutputFolder:     ()     => ipcRenderer.invoke('open-output-folder'),
+  getStorageStats:      ()     => ipcRenderer.invoke('get-storage-stats'),
+  cleanupStorageMedia:  (mode) => ipcRenderer.invoke('cleanup-storage-media', { mode }),
+  exportAnalyticsCsv:   (opts) => ipcRenderer.invoke('export-analytics-csv', opts),
   pickDigiCamControlPath:()    => ipcRenderer.invoke('pick-digicamcontrol-directory'),
 
   // ── Remote Shutter & Template Control ──────────────────────────────────────

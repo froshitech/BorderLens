@@ -27,6 +27,7 @@ let DIGI_GUI = '';
 let activeDslrProcess = null;
 let dslrCaptureLock = Promise.resolve();
 let mainWindow = null;
+let eventBranding = { title: '', subtitle: '', logoPath: '', cloudLogoUrl: '', cloudLogoSig: '' };
 const HIGH_QUALITY_JPEG = { quality: 98, chromaSubsampling: '4:4:4' };
 const HIGH_QUALITY_RESIZE = { kernel: sharp.kernel.lanczos3 };
 const cleanCloudValue = value => String(value || '').trim().replace(/^['"]|['"]$/g, '');
@@ -340,12 +341,20 @@ server.get('/share/:sessionId', (req, res) => {
       <a class="dl-btn secondary" href="${base}/download/${f}">⬇ Download</a>
     </div>`).join('');
 
+  const headerBrandHtml = `
+    ${eventBranding.logoPath && fs.existsSync(eventBranding.logoPath)
+      ? `<img src="${base}/brand-logo.png?t=${encodeURIComponent(eventBranding.cloudLogoSig || '1')}" alt="${escapeHtml(eventBranding.title || 'Event Logo')}" style="max-height:60px;max-width:240px;object-fit:contain;margin:0 auto 0.65rem;display:block;">`
+      : ''}
+    <h1>${escapeHtml(eventBranding.title || '📸 Your PhotoBooth Strip')}</h1>
+    <p>${escapeHtml(eventBranding.subtitle || 'Tap a button to save your photos')}</p>
+  `;
+
   const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Your PhotoBooth Strip</title>
+  <title>${escapeHtml(eventBranding.title || 'Your PhotoBooth Strip')}</title>
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -390,8 +399,7 @@ server.get('/share/:sessionId', (req, res) => {
 </head>
 <body>
   <header>
-    <h1>📸 Your PhotoBooth Strip</h1>
-    <p>Tap a button to save your photos</p>
+    ${headerBrandHtml}
   </header>
 
   ${stripExists ? `
@@ -427,10 +435,19 @@ server.get('/share/:sessionId', (req, res) => {
     <div class="grid">${shotCards}</div>
   </div>` : ''}
 
-  <footer>Powered by PhotoBooth</footer>
+  <footer>Powered by ${escapeHtml(eventBranding.title || 'BorderLens')}</footer>
 </body>
 </html>`;
   res.type('html').send(html);
+});
+
+// ── /brand-logo.png — custom event PNG logo for local share page ─────────────
+server.get('/brand-logo.png', (req, res) => {
+  if (!eventBranding.logoPath || !fs.existsSync(eventBranding.logoPath)) {
+    return res.status(404).end();
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  return res.sendFile(eventBranding.logoPath);
 });
 
 // ── /dslr-liveview.jpg — CORS-enabled proxy for DSLR Live View & burst capture ─
@@ -480,6 +497,14 @@ function configurePaths() {
   try { saved = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')); } catch {}
   remoteAccessPasswordHash = typeof saved.remotePasswordHash === 'string' ? saved.remotePasswordHash : '';
   lockRemoteSettingsTab = Boolean(remoteAccessPasswordHash && saved.lockRemoteSettingsTab);
+  const savedLogoPath = typeof saved.brandLogoPath === 'string' ? saved.brandLogoPath : '';
+  eventBranding = {
+    title: typeof saved.brandTitle === 'string' ? saved.brandTitle : '',
+    subtitle: typeof saved.brandSubtitle === 'string' ? saved.brandSubtitle : '',
+    logoPath: savedLogoPath && fs.existsSync(savedLogoPath) ? savedLogoPath : '',
+    cloudLogoUrl: typeof saved.brandCloudUrl === 'string' ? saved.brandCloudUrl : '',
+    cloudLogoSig: typeof saved.brandCloudSig === 'string' ? saved.brandCloudSig : '',
+  };
   const defaultOutput = fs.existsSync('D:\\') ? preferred : path.join(app.getPath('pictures'), 'PhotoBooth_Output');
   OUTPUT_DIR = saved.outputDir || defaultOutput;
   const candidates = [
@@ -601,6 +626,47 @@ function getCloudAttachmentUrl(url) {
   }
 }
 
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getBrandLogoDataUrl() {
+  try {
+    if (!eventBranding.logoPath || !fs.existsSync(eventBranding.logoPath)) return '';
+    return `data:image/png;base64,${fs.readFileSync(eventBranding.logoPath).toString('base64')}`;
+  } catch {
+    return '';
+  }
+}
+
+function getPublicBranding() {
+  return {
+    title: eventBranding.title || '',
+    subtitle: eventBranding.subtitle || '',
+    logoDataUrl: getBrandLogoDataUrl(),
+  };
+}
+
+function appendBrandingParams(baseUrl, cloudName = '') {
+  const params = [];
+  if (eventBranding.title) {
+    params.push(`bt=${encodeURIComponent(eventBranding.title.slice(0, 80))}`);
+  }
+  if (eventBranding.logoPath && fs.existsSync(eventBranding.logoPath) && eventBranding.cloudLogoUrl) {
+    const logoM = cloudName
+      ? String(eventBranding.cloudLogoUrl).match(new RegExp(`^https://res\\.cloudinary\\.com/${cloudName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/image/upload/v(\\d+)/photobooth/_brand/logo\\.png$`, 'i'))
+      : null;
+    params.push(logoM ? `bl=${logoM[1]}` : `bl=${encodeURIComponent(eventBranding.cloudLogoUrl)}`);
+  }
+  if (params.length === 0) return baseUrl;
+  return `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}${params.join('&')}`;
+}
+
 function buildCloudViewerUrl({ stripUrl, rawUrls, boomerangUrl, reelUrl }) {
   const viewer = (cloudConfig.viewerUrl || '').trim();
   if (!viewer) {
@@ -662,11 +728,11 @@ function buildCloudViewerUrl({ stripUrl, rawUrls, boomerangUrl, reelUrl }) {
       if (gfToken) parts.push(`gf=${gfToken}`);
       if (rlToken) parts.push(`rl=${rlToken}`);
       if (rawTokens.length) parts.push(`r=${rawTokens.join(',')}`);
-      return `${viewer}${separator}${parts.join('&')}`;
+      return appendBrandingParams(`${viewer}${separator}${parts.join('&')}`, cloud);
     }
   }
 
-  return `${viewer}${separator}strip=${encodeURIComponent(stripUrl)}&raws=${encodeURIComponent(JSON.stringify(rawUrls))}&gif=${encodeURIComponent(boomerangUrl || '')}&reel=${encodeURIComponent(reelUrl || '')}`;
+  return appendBrandingParams(`${viewer}${separator}strip=${encodeURIComponent(stripUrl)}&raws=${encodeURIComponent(JSON.stringify(rawUrls))}&gif=${encodeURIComponent(boomerangUrl || '')}&reel=${encodeURIComponent(reelUrl || '')}`);
 }
 
 function findReelFilename(sessionId, files = null) {
@@ -813,6 +879,11 @@ function saveSettings() {
       digiCamControlPath: DIGI_CAM_DIR,
       remotePasswordHash: remoteAccessPasswordHash,
       lockRemoteSettingsTab: Boolean(remoteAccessPasswordHash && lockRemoteSettingsTab),
+      brandTitle: eventBranding.title || '',
+      brandSubtitle: eventBranding.subtitle || '',
+      brandLogoPath: eventBranding.logoPath || '',
+      brandCloudUrl: eventBranding.cloudLogoUrl || '',
+      brandCloudSig: eventBranding.cloudLogoSig || '',
     }, null, 2));
   } catch (err) {
     console.warn('[settings] Could not save settings:', err.message);
@@ -1634,7 +1705,43 @@ app.whenReady().then(() => {
     outputDir: OUTPUT_DIR,
     digiCamControlPath: DIGI_CAM_DIR,
     digiCamControlAvailable: Boolean(DIGI_CAM_DIR),
+    eventBranding: getPublicBranding(),
   }));
+
+  ipcMain.handle('pick-brand-logo', async () => {
+    const { canceled, filePaths } = await dialog.showOpenDialog({
+      title: 'Select Event Logo (PNG recommended)',
+      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+      properties: ['openFile'],
+    });
+    if (canceled || filePaths.length === 0) return null;
+    const targetPath = path.join(app.getPath('userData'), 'event-brand-logo.png');
+    await sharp(filePaths[0])
+      .resize({ width: 520, withoutEnlargement: true })
+      .png()
+      .toFile(targetPath);
+    const stat = fs.statSync(targetPath);
+    eventBranding.logoPath = targetPath;
+    eventBranding.cloudLogoUrl = '';
+    eventBranding.cloudLogoSig = `${cloudConfig.cloudName || ''}:${stat.size}:${Math.round(stat.mtimeMs)}`;
+    saveSettings();
+    return getPublicBranding();
+  });
+
+  ipcMain.handle('save-event-branding', (event, { title = '', subtitle = '', clearLogo = false } = {}) => {
+    eventBranding.title = String(title || '').trim().slice(0, 80);
+    eventBranding.subtitle = String(subtitle || '').trim().slice(0, 140);
+    if (clearLogo) {
+      if (eventBranding.logoPath && fs.existsSync(eventBranding.logoPath)) {
+        try { fs.unlinkSync(eventBranding.logoPath); } catch (_) {}
+      }
+      eventBranding.logoPath = '';
+      eventBranding.cloudLogoUrl = '';
+      eventBranding.cloudLogoSig = '';
+    }
+    saveSettings();
+    return getPublicBranding();
+  });
 
   ipcMain.handle('get-cloud-status', async () => {
     if (!cloudClientConfigured) return { configured: false, online: false, reason: 'Missing local .env credentials.' };
@@ -1715,9 +1822,32 @@ app.whenReady().then(() => {
     }
   });
 
+  async function ensureBrandCloudLogo() {
+    if (!eventBranding.logoPath || !fs.existsSync(eventBranding.logoPath)) return;
+    try {
+      const stat = fs.statSync(eventBranding.logoPath);
+      const sig = `${cloudConfig.cloudName || ''}:${stat.size}:${Math.round(stat.mtimeMs)}`;
+      if (eventBranding.cloudLogoUrl && eventBranding.cloudLogoSig === sig) return;
+      const uploaded = await getCloudinaryClient().uploader.upload(eventBranding.logoPath, {
+        folder: 'photobooth/_brand',
+        public_id: 'logo',
+        resource_type: 'image',
+        overwrite: true,
+        invalidate: true,
+      });
+      eventBranding.cloudLogoUrl = uploaded.secure_url || '';
+      eventBranding.cloudLogoSig = sig;
+      saveSettings();
+    } catch (err) {
+      const details = logCloudError('brand logo upload', err);
+      console.warn('[cloud] Brand logo upload skipped:', details.message);
+    }
+  }
+
   ipcMain.handle('upload-session-cloud', async (event, sessionId) => {
     loadCloudEnvironment();
     configureCloudinary();
+    await ensureBrandCloudLogo();
     if (typeof sessionId !== 'string' || !sessionId.trim() || path.basename(sessionId) !== sessionId) {
       throw new Error('Invalid session ID.');
     }
@@ -2086,6 +2216,110 @@ app.whenReady().then(() => {
       filename: reelFilename,
       reelUrl: `http://localhost:${PORT}/photos/${reelFilename}`,
     };
+  });
+
+  function computeOutputStorageStats() {
+    const empty = {
+      outputDir: OUTPUT_DIR || '',
+      totalBytes: 0,
+      freeBytes: null,
+      strips: { count: 0, bytes: 0 },
+      thumbs: { count: 0, bytes: 0 },
+      raws: { count: 0, bytes: 0 },
+      gifs: { count: 0, bytes: 0 },
+      reels: { count: 0, bytes: 0 },
+      other: { count: 0, bytes: 0 },
+    };
+    if (!OUTPUT_DIR || !fs.existsSync(OUTPUT_DIR)) return empty;
+    try {
+      if (typeof fs.statfsSync === 'function') {
+        const fsStats = fs.statfsSync(OUTPUT_DIR);
+        empty.freeBytes = Number(fsStats.bavail) * Number(fsStats.bsize);
+      }
+    } catch (_) {}
+
+    let entries = [];
+    try { entries = fs.readdirSync(OUTPUT_DIR); } catch { return empty; }
+
+    for (const filename of entries) {
+      const fullPath = path.join(OUTPUT_DIR, filename);
+      let stat;
+      try { stat = fs.statSync(fullPath); } catch { continue; }
+      if (!stat.isFile()) continue;
+      const size = Number(stat.size) || 0;
+      empty.totalBytes += size;
+      if (/^strip_.*\.jpg$/i.test(filename)) {
+        empty.strips.count += 1;
+        empty.strips.bytes += size;
+      } else if (/^thumb_.*\.jpg$/i.test(filename)) {
+        empty.thumbs.count += 1;
+        empty.thumbs.bytes += size;
+      } else if (/^raw_(?:dslr|webcam)_.*\.(?:jpg|jpeg|png)$/i.test(filename)) {
+        empty.raws.count += 1;
+        empty.raws.bytes += size;
+      } else if (/^loop_.*\.gif$/i.test(filename)) {
+        empty.gifs.count += 1;
+        empty.gifs.bytes += size;
+      } else if (/^reel_.*\.(?:mp4|webm)$/i.test(filename)) {
+        empty.reels.count += 1;
+        empty.reels.bytes += size;
+      } else {
+        empty.other.count += 1;
+        empty.other.bytes += size;
+      }
+    }
+    return empty;
+  }
+
+  ipcMain.handle('get-storage-stats', () => computeOutputStorageStats());
+
+  ipcMain.handle('cleanup-storage-media', (event, { mode = 'reels' } = {}) => {
+    if (!OUTPUT_DIR || !fs.existsSync(OUTPUT_DIR)) {
+      return { deletedCount: 0, freedBytes: 0, stats: computeOutputStorageStats() };
+    }
+    const entries = fs.readdirSync(OUTPUT_DIR);
+    let deletedCount = 0;
+    let freedBytes = 0;
+
+    for (const filename of entries) {
+      const isRaw = /^raw_(?:dslr|webcam)_.*\.(?:jpg|jpeg|png)$/i.test(filename);
+      const isGif = /^loop_.*\.gif$/i.test(filename);
+      const isReel = /^reel_.*\.(?:mp4|webm)$/i.test(filename);
+
+      let shouldDelete = false;
+      if (mode === 'reels' && isReel) shouldDelete = true;
+      else if (mode === 'raws' && isRaw) shouldDelete = true;
+      else if (mode === 'all_extras' && (isRaw || isGif || isReel)) shouldDelete = true;
+
+      if (!shouldDelete) continue;
+      const fullPath = path.join(OUTPUT_DIR, filename);
+      try {
+        const stat = fs.statSync(fullPath);
+        if (!stat.isFile()) continue;
+        fs.unlinkSync(fullPath);
+        deletedCount += 1;
+        freedBytes += Number(stat.size) || 0;
+      } catch (_) {}
+    }
+
+    return {
+      deletedCount,
+      freedBytes,
+      stats: computeOutputStorageStats(),
+    };
+  });
+
+  ipcMain.handle('export-analytics-csv', async (event, { csvContent = '', defaultFilename = 'borderlens-event-report.csv' } = {}) => {
+    const safeName = path.basename(String(defaultFilename || 'borderlens-event-report.csv')).replace(/[^a-zA-Z0-9._-]/g, '_');
+    const docsDir = (() => { try { return app.getPath('documents'); } catch { return OUTPUT_DIR || process.cwd(); } })();
+    const { canceled, filePath } = await dialog.showSaveDialog({
+      title: 'Export Event Session Analytics (CSV)',
+      defaultPath: path.join(docsDir, safeName),
+      filters: [{ name: 'CSV Spreadsheet', extensions: ['csv'] }],
+    });
+    if (canceled || !filePath) return { canceled: true, filePath: null };
+    fs.writeFileSync(filePath, '\uFEFF' + String(csvContent || ''), 'utf8');
+    return { canceled: false, filePath };
   });
 
   // ── list-sessions ───────────────────────────────────────────────────────────

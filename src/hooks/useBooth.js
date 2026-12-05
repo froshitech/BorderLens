@@ -3,7 +3,7 @@ import THEMES from '../themes.js';
 import {
   FILTERS, STEP_LABELS, PAUSE_BETWEEN_SHOTS_MS, FLASH_DURATION_MS, AUTO_PROCEED_SEC,
   LS_CUSTOM_TEMPLATES, LS_LAST_TEMPLATE, LS_MODE, LS_SELECTED_DEVICE, LS_MIRROR,
-  LS_SHOT_OVERRIDE, LS_COUNTDOWN_DURATION, LS_PAUSE_BETWEEN_SHOTS, LS_FLASH_ENABLED, LS_REEL_ENABLED, LS_THEME, LS_CUSTOM_ACCENT, LS_PRINT_STATS, LS_STRIP_PRINT_COUNTS,
+  LS_SHOT_OVERRIDE, LS_COUNTDOWN_DURATION, LS_PAUSE_BETWEEN_SHOTS, LS_FLASH_ENABLED, LS_REEL_ENABLED, LS_THEME, LS_CUSTOM_ACCENT, LS_PRINT_STATS, LS_STRIP_PRINT_COUNTS, LS_CLOUD_SYNC_QUEUE, LS_ANALYTICS_LOG,
   makeSessionTs, lsGet, lsSet, normalizeCustomTemplates, formatDate, applyTheme,
   stopAllMediaStreams,
 } from '../utils/helpers.js';
@@ -18,6 +18,7 @@ export default function useBooth() {
   const [outputDir, setOutputDir] = useState('');
   const [digiCamControlPath, setDigiCamControlPath] = useState('');
   const [digiCamControlAvailable, setDigiCamControlAvailable] = useState(false);
+  const [eventBranding, setEventBranding] = useState({ title: '', subtitle: '', logoDataUrl: '' });
   const [mode,           setMode]           = useState(() => lsGet(LS_MODE, 'webcam'));
   const [mirror,         setMirror]         = useState(() => lsGet(LS_MIRROR, true));
   const [shotOverride,   setShotOverride]   = useState(() => lsGet(LS_SHOT_OVERRIDE, null));
@@ -33,6 +34,16 @@ export default function useBooth() {
   const [reelEnabled, setReelEnabled] = useState(() => lsGet(LS_REEL_ENABLED, false));
   const [cloudQrMode, setCloudQrMode] = useState(() => lsGet('pb_cloud_qr_mode', 'local'));
   const [cloudStatus, setCloudStatus] = useState({ configured: false, online: false });
+  const [cloudSyncQueue, setCloudSyncQueue] = useState(() => {
+    const saved = lsGet(LS_CLOUD_SYNC_QUEUE, []);
+    return Array.isArray(saved) ? saved : [];
+  });
+  const [cloudSyncProgress, setCloudSyncProgress] = useState(null);
+  const [cloudSyncMessage, setCloudSyncMessage] = useState('');
+  const [sessionAnalytics, setSessionAnalytics] = useState(() => {
+    const saved = lsGet(LS_ANALYTICS_LOG, []);
+    return Array.isArray(saved) ? saved : [];
+  });
   const [hiddenBuiltins, setHiddenBuiltins] = useState(() => lsGet('pb_hidden_builtins', []));
   const [builtinSlotOverrides, setBuiltinSlotOverrides] = useState(() => lsGet('pb_builtin_slot_overrides', {}));
   const [activeTheme, setActiveTheme] = useState(() => lsGet(LS_THEME, 'lavender-dream'));
@@ -125,6 +136,7 @@ export default function useBooth() {
   const autoProceedRef    = useRef(null);
   const captureSequenceRef = useRef(0);
   const retakeStartedRef = useRef(null);
+  const syncInFlightRef  = useRef(false);
   const burstTimerRef    = useRef(null);
   const motionBurstRef   = useRef([]);
   const reelEnabledRef   = useRef(reelEnabled);
@@ -157,6 +169,8 @@ export default function useBooth() {
   useEffect(() => { lsSet('pb_silent_print', silentPrint); }, [silentPrint]);
   useEffect(() => { lsSet(LS_PRINT_STATS, eventPrintStats); }, [eventPrintStats]);
   useEffect(() => { lsSet(LS_STRIP_PRINT_COUNTS, stripPrintCounts); }, [stripPrintCounts]);
+  useEffect(() => { lsSet(LS_CLOUD_SYNC_QUEUE, cloudSyncQueue); }, [cloudSyncQueue]);
+  useEffect(() => { lsSet(LS_ANALYTICS_LOG, sessionAnalytics); }, [sessionAnalytics]);
 
   useEffect(() => {
     if (step !== 'SETTINGS') return;
@@ -176,6 +190,9 @@ export default function useBooth() {
     window.electronAPI.getCloudStatus()
       .then(setCloudStatus)
       .catch(err => setCloudStatus({ configured: false, online: false, error: err.message }));
+    window.electronAPI.listSessions?.()
+      .then(list => { if (Array.isArray(list)) setSessions(list); })
+      .catch(() => {});
   }, [step]);
 
   useEffect(() => {
@@ -187,6 +204,7 @@ export default function useBooth() {
       setOutputDir(settings?.outputDir || '');
       setDigiCamControlPath(settings?.digiCamControlPath || '');
       setDigiCamControlAvailable(Boolean(settings?.digiCamControlAvailable));
+      if (settings?.eventBranding) setEventBranding(settings.eventBranding);
     }).catch(err => setError(`Could not load studio settings: ${err.message}`));
   }, []);
 
@@ -642,6 +660,8 @@ export default function useBooth() {
       setResultShareUrl(shareUrl);
       setResultLoopUrl(loopUrl || null);
       setResultReelUrl(null);
+      const savedTs = filename.replace(/^strip_/, '').replace(/\.jpg$/, '') || ts || sessionTs;
+      let hasReel = false;
       if (reelEnabled && window.electronAPI.saveSessionReel) {
         try {
           const cssFilter = FILTERS.find(f => f.id === activeFilter)?.css || 'none';
@@ -659,18 +679,32 @@ export default function useBooth() {
             activeCss: cssFilter,
           });
           if (reelData?.arrayBuffer) {
-            const savedTs = filename.replace(/^strip_/, '').replace(/\.jpg$/, '') || ts || sessionTs;
             const savedReel = await window.electronAPI.saveSessionReel({
               sessionTs: savedTs,
               buffer: new Uint8Array(reelData.arrayBuffer),
               ext: reelData.ext,
             });
             setResultReelUrl(savedReel?.reelUrl || null);
+            hasReel = Boolean(savedReel?.reelUrl);
           }
         } catch (reelErr) {
           console.warn('[reel] Vertical reel export skipped:', reelErr?.message || reelErr);
         }
       }
+      setSessionAnalytics(prev => [
+        ...prev.filter(entry => entry.sessionId !== savedTs),
+        {
+          sessionId: savedTs,
+          filename,
+          timestamp: new Date().toISOString(),
+          templateId: selectedTemplate?.id || 'custom',
+          templateName: selectedTemplate?.name || 'Custom Frame',
+          filter: activeFilter,
+          mode,
+          shots: frames.length,
+          hasReel,
+        },
+      ]);
       setStep('RESULT');
     } catch (err) {
       setError(err.message || 'Failed to process strip.');
@@ -1065,6 +1099,7 @@ export default function useBooth() {
           return next;
         });
       }
+      setCloudSyncQueue(prev => prev.filter(item => item.sessionId !== activeSession.id));
       setActiveSession(null);
       setSessions(await window.electronAPI.listSessions());
     } catch (err) {
@@ -1094,6 +1129,7 @@ export default function useBooth() {
         }
         return changed ? next : prev;
       });
+      setCloudSyncQueue(prev => prev.filter(item => !sessionIds.includes(item.sessionId)));
       if (activeSession && sessionIds.includes(activeSession.id)) {
         setActiveSession(null);
       }
@@ -1274,6 +1310,181 @@ export default function useBooth() {
     });
   };
 
+  const pickBrandLogo = async () => {
+    try {
+      const updated = await window.electronAPI.pickBrandLogo?.();
+      if (updated) setEventBranding(updated);
+      return updated;
+    } catch (err) {
+      setError(`Could not load event logo: ${err.message}`);
+      return null;
+    }
+  };
+
+  const saveEventBranding = async (payload) => {
+    try {
+      const updated = await window.electronAPI.saveEventBranding?.(payload);
+      if (updated) setEventBranding(updated);
+      return updated;
+    } catch (err) {
+      setError(`Could not save event branding: ${err.message}`);
+      return null;
+    }
+  };
+
+  const enqueueCloudSync = useCallback((sessionId, errorMsg = '') => {
+    if (!sessionId) return;
+    setCloudSyncQueue(prev => {
+      const idx = prev.findIndex(item => item.sessionId === sessionId);
+      const entry = {
+        sessionId,
+        queuedAt: idx >= 0 ? prev[idx].queuedAt : new Date().toISOString(),
+        lastError: String(errorMsg || 'Upload pending'),
+      };
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = entry;
+        return next;
+      }
+      return [...prev, entry];
+    });
+  }, []);
+
+  const markCloudSynced = useCallback((sessionId) => {
+    if (!sessionId) return;
+    setCloudSyncQueue(prev => prev.filter(item => item.sessionId !== sessionId));
+  }, []);
+
+  const syncPendingCloudQueue = useCallback(async () => {
+    if (syncInFlightRef.current) return null;
+    const queueSnapshot = [...cloudSyncQueue];
+    if (queueSnapshot.length === 0) return { uploaded: 0, failed: 0, remaining: 0 };
+
+    syncInFlightRef.current = true;
+    setCloudSyncMessage('');
+    let uploaded = 0;
+    let failed = 0;
+
+    try {
+      for (let i = 0; i < queueSnapshot.length; i++) {
+        const item = queueSnapshot[i];
+        setCloudSyncProgress({ current: i + 1, total: queueSnapshot.length });
+        try {
+          await window.electronAPI.uploadSessionCloud(item.sessionId);
+          uploaded += 1;
+          setCloudSyncQueue(prev => prev.filter(q => q.sessionId !== item.sessionId));
+        } catch (err) {
+          const msg = err?.message || 'Upload failed';
+          if (/not found/i.test(msg)) {
+            setCloudSyncQueue(prev => prev.filter(q => q.sessionId !== item.sessionId));
+          } else {
+            failed += 1;
+            setCloudSyncQueue(prev => prev.map(q => q.sessionId === item.sessionId ? { ...q, lastError: msg } : q));
+          }
+        }
+      }
+      if (uploaded > 0) {
+        try {
+          const updatedSessions = await window.electronAPI.listSessions();
+          setSessions(updatedSessions);
+        } catch (_) {}
+      }
+      const statusText = uploaded > 0 && failed === 0
+        ? `Synced ${uploaded} queued ${uploaded === 1 ? 'session' : 'sessions'}!`
+        : uploaded > 0
+          ? `Synced ${uploaded}, ${failed} still pending.`
+          : 'Cloud still unreachable — sessions remain queued.';
+      setCloudSyncMessage(statusText);
+      setTimeout(() => setCloudSyncMessage(''), 4500);
+      return { uploaded, failed, remaining: failed };
+    } finally {
+      setCloudSyncProgress(null);
+      syncInFlightRef.current = false;
+    }
+  }, [cloudSyncQueue]);
+
+  useEffect(() => {
+    const handleOnline = () => {
+      if (cloudQrMode === 'cloud' && cloudSyncQueue.length > 0) {
+        syncPendingCloudQueue();
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [cloudQrMode, cloudSyncQueue.length, syncPendingCloudQueue]);
+
+  const resetSessionAnalytics = () => {
+    setSessionAnalytics([]);
+  };
+
+  const exportEventAnalyticsCsv = async () => {
+    const liveSessions = await window.electronAPI.listSessions().catch(() => sessions || []);
+    const byId = new Map();
+    for (const s of liveSessions) {
+      byId.set(s.id, {
+        sessionId: s.id,
+        filename: s.stripFilename || `strip_${s.id}.jpg`,
+        timestamp: s.date,
+        templateName: 'Recorded Prior / Imported',
+        filter: '',
+        mode: '',
+        shots: s.rawShots?.length || 0,
+        hasReel: Boolean(s.reelUrl),
+      });
+    }
+    for (const entry of sessionAnalytics) {
+      const prev = byId.get(entry.sessionId) || {};
+      byId.set(entry.sessionId, { ...prev, ...entry });
+    }
+
+    const rows = Array.from(byId.values()).sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
+    const templateCounts = {};
+    for (const r of sessionAnalytics) {
+      if (r.templateName) templateCounts[r.templateName] = (templateCounts[r.templateName] || 0) + 1;
+    }
+    const topTemplate = Object.entries(templateCounts).sort((a, b) => b[1] - a[1])[0];
+
+    const csvEscape = (val) => {
+      const str = String(val ?? '');
+      return /[",\r\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+    };
+
+    const lines = [
+      ['Event Report', eventBranding?.title || eventPrintStats?.eventName || 'BorderLens Event'].map(csvEscape).join(','),
+      ['Exported At', new Date().toISOString()].map(csvEscape).join(','),
+      ['Total Sessions', rows.length].map(csvEscape).join(','),
+      ['Total Sheets Printed', eventPrintStats?.totalSheets || 0].map(csvEscape).join(','),
+      ['Total Strips Printed', eventPrintStats?.totalStrips || 0].map(csvEscape).join(','),
+      ['Total Print Jobs', eventPrintStats?.totalJobs || 0].map(csvEscape).join(','),
+      ['Most-Used Template', topTemplate ? `${topTemplate[0]} (${topTemplate[1]}x)` : 'N/A'].map(csvEscape).join(','),
+      '',
+      ['Session ID', 'Date / Time', 'Template', 'Filter', 'Camera Mode', 'Shots', '9:16 Reel', 'Print Copies', 'Printed Strips', 'Last Printed At'].map(csvEscape).join(','),
+    ];
+
+    for (const r of rows) {
+      const fn = r.filename || `strip_${r.sessionId}.jpg`;
+      const pRec = stripPrintCounts[fn];
+      lines.push([
+        r.sessionId,
+        r.timestamp || '',
+        r.templateName || '',
+        r.filter || '',
+        r.mode || '',
+        r.shots || 0,
+        r.hasReel ? 'Yes' : 'No',
+        pRec?.copies || 0,
+        pRec?.strips || 0,
+        pRec?.lastPrintedAt || '',
+      ].map(csvEscape).join(','));
+    }
+
+    const dateTag = new Date().toISOString().slice(0, 10);
+    return window.electronAPI.exportAnalyticsCsv?.({
+      csvContent: lines.join('\r\n'),
+      defaultFilename: `borderlens-analytics-${dateTag}.csv`,
+    });
+  };
+
   const testCloudConnection = async () => {
     try {
       const result = await window.electronAPI.testAndCleanupCloud();
@@ -1305,5 +1516,8 @@ export default function useBooth() {
     handleFilterChange, handleGenerateStrip, cloudQrMode, setCloudQrMode, cloudStatus, testCloudConnection,
     cloudConfigForm, handleSaveCloudConfig, handleResetCloudConfig,
     stopWebcam, stopAllMediaStreams,
+    eventBranding, pickBrandLogo, saveEventBranding,
+    cloudSyncQueue, cloudSyncProgress, cloudSyncMessage, enqueueCloudSync, markCloudSynced, syncPendingCloudQueue,
+    sessionAnalytics, resetSessionAnalytics, exportEventAnalyticsCsv,
   };
 }

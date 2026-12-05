@@ -33,6 +33,8 @@ export const LS_THEME = 'pb_theme';
 export const LS_CUSTOM_ACCENT = 'pb_custom_accent';
 export const LS_PRINT_STATS = 'pb_event_print_stats';
 export const LS_STRIP_PRINT_COUNTS = 'pb_strip_print_counts';
+export const LS_CLOUD_SYNC_QUEUE = 'pb_cloud_sync_queue';
+export const LS_ANALYTICS_LOG = 'pb_session_analytics_log';
 
 export function makeSessionTs() {
   return new Date().toISOString().replace(/[:.]/g, '-');

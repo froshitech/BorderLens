@@ -44,7 +44,16 @@ import {
   DocumentBoldIcon,
   LockPasswordLinearIcon,
   LockPasswordUnlockedLinearIcon,
+  TrashBinTrashLinearIcon,
 } from '@solar-icons/react';
+
+function formatStorageBytes(bytes = 0) {
+  const b = Number(bytes) || 0;
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
 
 const TABS = [
   { id: 'appearance', label: 'Appearance & Theme', icon: PaletteLinearIcon, activeIcon: PaletteBoldIcon, desc: 'Presets & accents' },
@@ -52,11 +61,13 @@ const TABS = [
   { id: 'printer',    label: 'Printer Setup',      icon: PrinterLinearIcon, activeIcon: PrinterBoldIcon, desc: 'Hardware & 4R output' },
   { id: 'templates',  label: 'Template Management',icon: LayersLinearIcon,  activeIcon: LayersBoldIcon,  desc: 'Visual slot editor' },
   { id: 'remote',     label: 'Remote & Network',   icon: SmartphoneLinearIcon, activeIcon: SmartphoneBoldIcon, desc: 'Mobile shutter & cloud' },
-  { id: 'storage',    label: 'Storage & System',   icon: DatabaseLinearIcon, activeIcon: DatabaseBoldIcon, desc: 'Folders & DSLR bridge' },
+  { id: 'storage',    label: 'Storage & System',   icon: DatabaseLinearIcon, activeIcon: DatabaseBoldIcon, desc: 'Storage, analytics & CSV' },
 ];
 
 export default function SettingsView({
   themes = {}, activeTheme, customAccent, onThemeChange, onAccentChange,
+  eventBranding = { title: '', subtitle: '', logoDataUrl: '' }, onPickBrandLogo, onSaveEventBranding,
+  sessions = [], sessionAnalytics = [], onExportAnalyticsCsv, onResetSessionAnalytics,
   outputDir, digiCamControlPath, digiCamControlAvailable, printers = [], selectedPrinter,
   paperType = 'matte', onPaperTypeChange,
   printQuality = 'high', onPrintQualityChange,
@@ -83,6 +94,63 @@ export default function SettingsView({
   const [remoteTabUnlocked, setRemoteTabUnlocked] = useState(false);
   const [remoteTabUnlockInput, setRemoteTabUnlockInput] = useState('');
   const [remoteTabUnlockError, setRemoteTabUnlockError] = useState('');
+  const [brandTitleInput, setBrandTitleInput] = useState(eventBranding?.title || '');
+  const [brandSubtitleInput, setBrandSubtitleInput] = useState(eventBranding?.subtitle || '');
+  const [brandMsg, setBrandMsg] = useState('');
+  const [storageStats, setStorageStats] = useState(null);
+  const [storageLoading, setStorageLoading] = useState(false);
+  const [storageMsg, setStorageMsg] = useState('');
+  const [analyticsMsg, setAnalyticsMsg] = useState('');
+
+  const refreshStorageStats = async () => {
+    if (!window.electronAPI?.getStorageStats) return;
+    setStorageLoading(true);
+    try {
+      const stats = await window.electronAPI.getStorageStats();
+      setStorageStats(stats);
+    } catch (_) {
+    } finally {
+      setStorageLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'storage') {
+      refreshStorageStats();
+    }
+  }, [activeTab, outputDir]);
+
+  const handleCleanupStorage = async (cleanupMode, label) => {
+    if (!window.electronAPI?.cleanupStorageMedia) return;
+    const targetBytes = cleanupMode === 'reels'
+      ? storageStats?.reels?.bytes || 0
+      : cleanupMode === 'raws'
+        ? storageStats?.raws?.bytes || 0
+        : (storageStats?.raws?.bytes || 0) + (storageStats?.gifs?.bytes || 0) + (storageStats?.reels?.bytes || 0);
+    if (!window.confirm(`${label}?\n\nThis will permanently delete those files (~${formatStorageBytes(targetBytes)}), while keeping all Final Strips and thumbnails intact.`)) {
+      return;
+    }
+    setStorageLoading(true);
+    try {
+      const res = await window.electronAPI.cleanupStorageMedia(cleanupMode);
+      if (res?.stats) setStorageStats(res.stats);
+      setStorageMsg(
+        res?.deletedCount > 0
+          ? `Freed ${formatStorageBytes(res.freedBytes)} across ${res.deletedCount} files — all Final Strips kept intact.`
+          : 'No matching files to clean up.'
+      );
+      setTimeout(() => setStorageMsg(''), 4500);
+    } catch (err) {
+      setStorageMsg(`Cleanup error: ${err.message}`);
+    } finally {
+      setStorageLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    setBrandTitleInput(eventBranding?.title || '');
+    setBrandSubtitleInput(eventBranding?.subtitle || '');
+  }, [eventBranding?.title, eventBranding?.subtitle]);
   const [remotePasswordInput, setRemotePasswordInput] = useState('');
   const [showRemotePassword, setShowRemotePassword] = useState(false);
   const [remoteSecurityMsg, setRemoteSecurityMsg] = useState(null);
@@ -399,6 +467,87 @@ export default function SettingsView({
                   />
                   <code>{customAccent || themes[activeTheme]?.colors.accent || '#6C63FF'}</code>
                 </label>
+              </section>
+
+              <section className="settings-section">
+                <h3>Custom Event Branding (Client Logo &amp; Header)</h3>
+                <p className="settings-hint">Replaces generic BorderLens branding on the booth Start screen and guest QR download page (local &amp; online).</p>
+
+                <div className="brand-settings-grid">
+                  <label className="brand-settings-field">
+                    <span>Event Header / Client Title</span>
+                    <input
+                      type="text"
+                      className="settings-text-input"
+                      placeholder="e.g. Mia's 18th Birthday • Dec 2026"
+                      maxLength={80}
+                      value={brandTitleInput}
+                      onChange={e => setBrandTitleInput(e.target.value)}
+                    />
+                  </label>
+                  <label className="brand-settings-field">
+                    <span>Welcome Subtitle (Optional)</span>
+                    <input
+                      type="text"
+                      className="settings-text-input"
+                      placeholder="e.g. Pick a frame to begin!"
+                      maxLength={140}
+                      value={brandSubtitleInput}
+                      onChange={e => setBrandSubtitleInput(e.target.value)}
+                    />
+                  </label>
+                </div>
+
+                <div className="brand-logo-row">
+                  <div className="brand-logo-preview-box">
+                    {eventBranding?.logoDataUrl ? (
+                      <img src={eventBranding.logoDataUrl} alt="Event logo preview" className="brand-logo-preview-img" />
+                    ) : (
+                      <span className="brand-logo-placeholder">Default BorderLens Logo</span>
+                    )}
+                  </div>
+                  <div className="brand-logo-actions">
+                    <button
+                      type="button"
+                      className="settings-action-btn"
+                      onClick={async () => {
+                        const updated = await onPickBrandLogo?.();
+                        if (updated?.logoDataUrl) {
+                          setBrandMsg('Logo uploaded!');
+                          setTimeout(() => setBrandMsg(''), 2500);
+                        }
+                      }}
+                    >
+                      Upload PNG Logo
+                    </button>
+                    {eventBranding?.logoDataUrl && (
+                      <button
+                        type="button"
+                        className="settings-action-btn settings-action-btn--ghost"
+                        onClick={async () => {
+                          await onSaveEventBranding?.({ title: brandTitleInput, subtitle: brandSubtitleInput, clearLogo: true });
+                          setBrandMsg('Logo removed');
+                          setTimeout(() => setBrandMsg(''), 2500);
+                        }}
+                      >
+                        Remove Logo
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="cta-btn"
+                      style={{ padding: '0.55rem 1.15rem', fontSize: '0.88rem' }}
+                      onClick={async () => {
+                        await onSaveEventBranding?.({ title: brandTitleInput, subtitle: brandSubtitleInput, clearLogo: false });
+                        setBrandMsg('Branding saved!');
+                        setTimeout(() => setBrandMsg(''), 2500);
+                      }}
+                    >
+                      Save Branding
+                    </button>
+                    {brandMsg && <span className="brand-save-feedback">{brandMsg}</span>}
+                  </div>
+                </div>
               </section>
             </>
           )}
@@ -1335,8 +1484,177 @@ export default function SettingsView({
                 <h2 style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
                   <DatabaseBoldIcon size={28} color="var(--accent)" /> Storage &amp; System
                 </h2>
-                <p>Manage photo output folders, DSLR camera bridge utilities, and directory locations.</p>
+                <p>Track event analytics, export client CSV reports, manage storage cleanup, and configure folders.</p>
               </div>
+
+              <section className="settings-section">
+                <div className="storage-monitor-header">
+                  <div>
+                    <h3>Session Analytics &amp; Client CSV Export</h3>
+                    <p className="settings-hint">Live summary of booth activity, template popularity, and prints ready to share with event clients.</p>
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="settings-action-btn settings-action-btn--ghost"
+                      disabled={sessionAnalytics.length === 0}
+                      onClick={() => {
+                        if (window.confirm('Clear recorded template analytics log? (Your gallery files and print counter will stay untouched.)')) {
+                          onResetSessionAnalytics?.();
+                          setAnalyticsMsg('Session analytics log cleared.');
+                          setTimeout(() => setAnalyticsMsg(''), 3000);
+                        }
+                      }}
+                    >
+                      Clear Log
+                    </button>
+                    <button
+                      type="button"
+                      className="cta-btn"
+                      style={{ padding: '0.5rem 1.05rem', fontSize: '0.86rem' }}
+                      onClick={async () => {
+                        try {
+                          const res = await onExportAnalyticsCsv?.();
+                          if (res && !res.canceled && res.filePath) {
+                            setAnalyticsMsg(`Exported CSV to ${res.filePath}`);
+                            setTimeout(() => setAnalyticsMsg(''), 5000);
+                          }
+                        } catch (err) {
+                          setAnalyticsMsg(`Export failed: ${err.message}`);
+                        }
+                      }}
+                    >
+                      Export CSV Report
+                    </button>
+                  </div>
+                </div>
+
+                {(() => {
+                  const uniqueIds = new Set([
+                    ...(Array.isArray(sessions) ? sessions.map(s => s.id) : []),
+                    ...(Array.isArray(sessionAnalytics) ? sessionAnalytics.map(a => a.sessionId) : []),
+                  ]);
+                  const tplMap = {};
+                  for (const item of sessionAnalytics || []) {
+                    if (item.templateName) tplMap[item.templateName] = (tplMap[item.templateName] || 0) + 1;
+                  }
+                  const topTpl = Object.entries(tplMap).sort((a, b) => b[1] - a[1])[0];
+                  const reelTotal = storageStats?.reels?.count ?? (sessions || []).filter(s => s.reelUrl).length;
+                  return (
+                    <div className="storage-breakdown-grid">
+                      <div className="storage-stat-card">
+                        <span className="storage-stat-label">Total Sessions</span>
+                        <strong>{uniqueIds.size}</strong>
+                        <small>{sessions?.length || 0} currently in gallery</small>
+                      </div>
+                      <div className="storage-stat-card">
+                        <span className="storage-stat-label">Total Prints</span>
+                        <strong>{eventPrintStats?.totalStrips || 0} strips</strong>
+                        <small>{eventPrintStats?.totalSheets || 0} sheets • {eventPrintStats?.totalJobs || 0} jobs</small>
+                      </div>
+                      <div className="storage-stat-card">
+                        <span className="storage-stat-label">Most-Used Template</span>
+                        <strong style={{ fontSize: '0.92rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={topTpl?.[0] || ''}>
+                          {topTpl ? topTpl[0] : 'No sessions yet'}
+                        </strong>
+                        <small>{topTpl ? `Used ${topTpl[1]}×` : 'Complete a session to track'}</small>
+                      </div>
+                      <div className="storage-stat-card">
+                        <span className="storage-stat-label">9:16 Reels Saved</span>
+                        <strong>{reelTotal}</strong>
+                        <small>Vertical video exports</small>
+                      </div>
+                    </div>
+                  );
+                })()}
+                {analyticsMsg && <p className="brand-save-feedback" style={{ marginTop: '0.65rem', wordBreak: 'break-all' }}>{analyticsMsg}</p>}
+              </section>
+
+              <section className="settings-section">
+                <div className="storage-monitor-header">
+                  <div>
+                    <h3>Storage Monitor &amp; Selective Cleanup</h3>
+                    <p className="settings-hint">Track space used in your output folder and free disk space after events while keeping all final strips.</p>
+                  </div>
+                  <button
+                    type="button"
+                    className="settings-action-btn"
+                    onClick={refreshStorageStats}
+                    disabled={storageLoading}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+                  >
+                    <RefreshCircleLinearIcon size={15} /> {storageLoading ? 'Scanning…' : 'Refresh'}
+                  </button>
+                </div>
+
+                {storageStats && (
+                  <>
+                    <div className="storage-summary-bar">
+                      <div className="storage-summary-total">
+                        <span>Total Output Used</span>
+                        <strong>{formatStorageBytes(storageStats.totalBytes)}</strong>
+                      </div>
+                      {storageStats.freeBytes != null && (
+                        <div className="storage-summary-total">
+                          <span>Drive Free Space</span>
+                          <strong>{formatStorageBytes(storageStats.freeBytes)}</strong>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="storage-breakdown-grid">
+                      <div className="storage-stat-card storage-stat-card--keep">
+                        <span className="storage-stat-label">Final Strips (Protected)</span>
+                        <strong>{formatStorageBytes((storageStats.strips?.bytes || 0) + (storageStats.thumbs?.bytes || 0))}</strong>
+                        <small>{storageStats.strips?.count || 0} strips</small>
+                      </div>
+                      <div className="storage-stat-card">
+                        <span className="storage-stat-label">Raw Camera Shots</span>
+                        <strong>{formatStorageBytes(storageStats.raws?.bytes || 0)}</strong>
+                        <small>{storageStats.raws?.count || 0} files</small>
+                      </div>
+                      <div className="storage-stat-card">
+                        <span className="storage-stat-label">Boomerang GIFs</span>
+                        <strong>{formatStorageBytes(storageStats.gifs?.bytes || 0)}</strong>
+                        <small>{storageStats.gifs?.count || 0} files</small>
+                      </div>
+                      <div className="storage-stat-card">
+                        <span className="storage-stat-label">9:16 Living Reels</span>
+                        <strong>{formatStorageBytes(storageStats.reels?.bytes || 0)}</strong>
+                        <small>{storageStats.reels?.count || 0} videos</small>
+                      </div>
+                    </div>
+
+                    <div className="storage-cleanup-actions">
+                      <button
+                        type="button"
+                        className="settings-action-btn"
+                        disabled={storageLoading || !(storageStats.reels?.count > 0)}
+                        onClick={() => handleCleanupStorage('reels', 'Delete 9:16 Reels Only')}
+                      >
+                        <TrashBinTrashLinearIcon size={15} /> Delete 9:16 Reels Only ({formatStorageBytes(storageStats.reels?.bytes || 0)})
+                      </button>
+                      <button
+                        type="button"
+                        className="settings-action-btn"
+                        disabled={storageLoading || !(storageStats.raws?.count > 0)}
+                        onClick={() => handleCleanupStorage('raws', 'Delete Raw Shots Only')}
+                      >
+                        <TrashBinTrashLinearIcon size={15} /> Delete Raw Shots Only ({formatStorageBytes(storageStats.raws?.bytes || 0)})
+                      </button>
+                      <button
+                        type="button"
+                        className="settings-action-btn settings-action-btn--danger"
+                        disabled={storageLoading || !((storageStats.raws?.count || 0) + (storageStats.gifs?.count || 0) + (storageStats.reels?.count || 0) > 0)}
+                        onClick={() => handleCleanupStorage('all_extras', 'Keep Strips Only (Delete Raw Shots, GIFs, and Reels)')}
+                      >
+                        <TrashBinTrashLinearIcon size={15} /> Keep Strips Only (Free {formatStorageBytes((storageStats.raws?.bytes || 0) + (storageStats.gifs?.bytes || 0) + (storageStats.reels?.bytes || 0))})
+                      </button>
+                    </div>
+                    {storageMsg && <p className="brand-save-feedback" style={{ marginTop: '0.65rem' }}>{storageMsg}</p>}
+                  </>
+                )}
+              </section>
 
               <section className="settings-section">
                 <h3>Photo Output Directory</h3>

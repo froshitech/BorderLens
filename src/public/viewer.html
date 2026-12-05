@@ -103,6 +103,45 @@
           return `${cloudBase}/video/upload/v${ver}/photobooth/${p}/reel_${p}.${ext}`;
         })()
       : '');
+    const bt = (params.get('bt') || '').trim();
+    const bl = (params.get('bl') || '').trim();
+    const brandLogoUrl = bl
+      ? (/^\d+$/.test(bl) && cloudBase
+          ? `${cloudBase}/image/upload/v${bl}/photobooth/_brand/logo.png`
+          : bl)
+      : '';
+    if (bt) {
+      document.title = bt;
+      const logoWrap = document.querySelector('.header-logo-wrap');
+      if (logoWrap) {
+        logoWrap.innerHTML = '';
+        logoWrap.style.flexDirection = 'column';
+        logoWrap.style.alignItems = 'center';
+        if (brandLogoUrl) {
+          const img = document.createElement('img');
+          img.className = 'header-logo';
+          img.src = brandLogoUrl;
+          img.alt = bt;
+          logoWrap.appendChild(img);
+        }
+        const h1 = document.createElement('h1');
+        h1.textContent = bt;
+        if (brandLogoUrl) h1.style.marginTop = '0.5rem';
+        logoWrap.appendChild(h1);
+      }
+      const footerEl = document.querySelector('footer');
+      if (footerEl) footerEl.textContent = 'Powered by ' + bt;
+    } else if (brandLogoUrl) {
+      const logoWrap = document.querySelector('.header-logo-wrap');
+      if (logoWrap) {
+        logoWrap.innerHTML = '';
+        const img = document.createElement('img');
+        img.className = 'header-logo';
+        img.src = brandLogoUrl;
+        img.alt = 'Event Logo';
+        logoWrap.appendChild(img);
+      }
+    }
     let raws = [];
     const compactRaws = params.get('r');
     if (cloudBase && compactRaws) {

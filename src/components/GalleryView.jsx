@@ -21,7 +21,8 @@ const PAGE_SIZE = 20;
 export default function GalleryView({ sessions, sessionsLoading, activeSession, formatDate, isPrinting,
   onSelect, onBack, onBackToTemplates, onLightbox, onPrint, stripPrintCounts = {}, paperType = 'matte', onPaperTypeChange, printQuality = 'high', onPrintQualityChange,
   stripLayout = 'dual', onStripLayoutChange,
-  onDelete, onDeleteMultiple, cloudQrMode = 'local' }) {
+  onDelete, onDeleteMultiple, cloudQrMode = 'local',
+  cloudSyncQueue = [], cloudSyncProgress = null, cloudSyncMessage = '', onSyncPendingCloud, onCloudUploadSuccess, onCloudUploadFail }) {
   const [cloudShareUrl, setCloudShareUrl] = useState(null);
   const [cloudLoading, setCloudLoading] = useState(false);
   const [cloudError, setCloudError] = useState(null);
@@ -94,8 +95,14 @@ export default function GalleryView({ sessions, sessionsLoading, activeSession, 
     if (activeSession.cloudAssets && activeSession.cloudShareUrl) { setCloudShareUrl(activeSession.cloudShareUrl); return undefined; }
     setCloudLoading(true);
     window.electronAPI.uploadSessionCloud(activeSession.id)
-      .then(result => { if (!cancelled) setCloudShareUrl(result.cloudShareUrl); })
-      .catch(error => { if (!cancelled) setCloudError(error.message); })
+      .then(result => {
+        if (!cancelled) setCloudShareUrl(result.cloudShareUrl);
+        onCloudUploadSuccess?.(activeSession.id);
+      })
+      .catch(error => {
+        if (!cancelled) setCloudError(error.message);
+        onCloudUploadFail?.(activeSession.id, error.message);
+      })
       .finally(() => { if (!cancelled) setCloudLoading(false); });
     return () => { cancelled = true; };
   }, [activeSession, cloudQrMode]);
@@ -182,6 +189,33 @@ export default function GalleryView({ sessions, sessionsLoading, activeSession, 
               </div>
             )}
           </div>
+          {(cloudSyncQueue.length > 0 || cloudSyncMessage) && (
+            <div className="gallery-sync-banner">
+              <div className="gallery-sync-info">
+                <CloudLinearIcon size={18} color="var(--accent)" />
+                <span>
+                  {cloudSyncQueue.length > 0
+                    ? `${cloudSyncQueue.length} ${cloudSyncQueue.length === 1 ? 'session' : 'sessions'} waiting to sync to Cloud`
+                    : cloudSyncMessage}
+                </span>
+                {cloudSyncMessage && cloudSyncQueue.length > 0 && (
+                  <small className="gallery-sync-status-hint">{cloudSyncMessage}</small>
+                )}
+              </div>
+              {cloudSyncQueue.length > 0 && (
+                <button
+                  type="button"
+                  className="cta-btn gallery-sync-btn"
+                  disabled={Boolean(cloudSyncProgress)}
+                  onClick={() => onSyncPendingCloud?.()}
+                >
+                  {cloudSyncProgress
+                    ? `Syncing ${cloudSyncProgress.current}/${cloudSyncProgress.total}…`
+                    : `Sync Pending Sessions (${cloudSyncQueue.length})`}
+                </button>
+              )}
+            </div>
+          )}
           {sessionsLoading && <div className="gallery-loading"><div className="spinner-large" /><p>Loading…</p></div>}
           {!sessionsLoading && sessions.length === 0 && (
             <div className="gallery-empty">
@@ -204,6 +238,7 @@ export default function GalleryView({ sessions, sessionsLoading, activeSession, 
               <div className="session-grid">
                 {displayedSessions.map(session => {
                   const isSelected = selectedIds.has(session.id);
+                  const isQueuedSync = cloudSyncQueue.some(q => q.sessionId === session.id);
                   const printRecord = stripPrintCounts[session.stripFilename];
                   const printCopiesCount = printRecord?.copies || 0;
                   return (
@@ -219,6 +254,11 @@ export default function GalleryView({ sessions, sessionsLoading, activeSession, 
                         <PrinterLinearIcon size={12} />
                         {printCopiesCount > 0 ? `Printed ${printCopiesCount}×` : 'Not Printed'}
                       </span>
+                      {isQueuedSync && (
+                        <span className="session-sync-badge" title="Queued for offline cloud sync">
+                          <CloudLinearIcon size={12} /> Queued
+                        </span>
+                      )}
                       {isSelectMode && (
                         <div className={`session-card-check ${isSelected ? 'session-card-check--active' : ''}`}>
                           {isSelected && <CheckLinearIcon size={14} color="#ffffff" strokeWidth={3} />}

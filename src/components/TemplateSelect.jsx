@@ -135,15 +135,22 @@ function TemplatePreviewPane({ selectedTemplate, onContinue }) {
   );
 }
 
-export default function TemplateSelect({ templates, selectedTemplate, onSelect, onContinue, onOpenEditor }) {
+export default function TemplateSelect({ templates, selectedTemplate, onSelect, onContinue, onOpenEditor, eventBranding = null }) {
   const count = templates.length;
   const isSingleRow = count <= 5;
+  const hasBrandTitle = Boolean(eventBranding?.title);
+  const hasBrandLogo = Boolean(eventBranding?.logoDataUrl);
 
   return (
     <div className="tpl-screen">
       <div className="tpl-screen-header">
-        <h2 className="tpl-screen-title">Choose Your Template</h2>
-        <p className="tpl-screen-sub">Pick the frame design for your photo strip</p>
+        {hasBrandLogo && (
+          <img src={eventBranding.logoDataUrl} alt={eventBranding.title || 'Event Logo'} className="tpl-brand-logo" />
+        )}
+        <h2 className="tpl-screen-title">{hasBrandTitle ? eventBranding.title : 'Choose Your Template'}</h2>
+        <p className="tpl-screen-sub">
+          {eventBranding?.subtitle || (hasBrandTitle ? 'Pick the frame design for your photo strip' : 'Pick the frame design for your photo strip')}
+        </p>
       </div>
       {count === 0 ? (
         <div className="tpl-empty-state" style={{ textAlign: 'center', padding: '3.5rem 1rem', background: 'var(--card-bg, #1a1c23)', borderRadius: '16px', border: '1px solid var(--border-color, rgba(255,255,255,0.08))', maxWidth: '480px', margin: '2rem auto' }}>
