@@ -19,7 +19,7 @@ import PrintOptionsModal from './PrintOptionsModal.jsx';
 const PAGE_SIZE = 20;
 
 export default function GalleryView({ sessions, sessionsLoading, activeSession, formatDate, isPrinting,
-  onSelect, onBack, onBackToTemplates, onLightbox, onPrint, paperType = 'matte', onPaperTypeChange, printQuality = 'high', onPrintQualityChange,
+  onSelect, onBack, onBackToTemplates, onLightbox, onPrint, stripPrintCounts = {}, paperType = 'matte', onPaperTypeChange, printQuality = 'high', onPrintQualityChange,
   stripLayout = 'dual', onStripLayoutChange,
   onDelete, onDeleteMultiple, cloudQrMode = 'local' }) {
   const [cloudShareUrl, setCloudShareUrl] = useState(null);
@@ -32,6 +32,7 @@ export default function GalleryView({ sessions, sessionsLoading, activeSession, 
   const [isLandscape, setIsLandscape] = useState(false);
   const [isSelectMode, setIsSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState(new Set());
+  const [printFilter, setPrintFilter] = useState('all'); // 'all' | 'printed' | 'unprinted'
 
   useEffect(() => {
     setPrintCopies(1);
@@ -42,9 +43,19 @@ export default function GalleryView({ sessions, sessionsLoading, activeSession, 
     setVisibleCount(PAGE_SIZE);
     setSelectedIds(new Set());
     setIsSelectMode(false);
-  }, [sessions?.length]);
+  }, [sessions?.length, printFilter]);
 
-  const displayedSessions = Array.isArray(sessions) ? sessions.slice(0, visibleCount) : [];
+  const allSessions = Array.isArray(sessions) ? sessions : [];
+  const printedSessionsCount = allSessions.filter(s => (stripPrintCounts[s.stripFilename]?.copies || 0) > 0).length;
+  const unprintedSessionsCount = allSessions.length - printedSessionsCount;
+  const filteredSessions = allSessions.filter(session => {
+    const copies = stripPrintCounts[session.stripFilename]?.copies || 0;
+    if (printFilter === 'printed') return copies > 0;
+    if (printFilter === 'unprinted') return copies === 0;
+    return true;
+  });
+  const displayedSessions = filteredSessions.slice(0, visibleCount);
+  const activePrintRecord = activeSession?.stripFilename ? stripPrintCounts[activeSession.stripFilename] : null;
 
   const toggleSelectSession = (id) => {
     setSelectedIds(prev => {
@@ -56,10 +67,10 @@ export default function GalleryView({ sessions, sessionsLoading, activeSession, 
   };
 
   const toggleSelectAll = () => {
-    if (selectedIds.size === sessions.length) {
+    if (filteredSessions.length > 0 && selectedIds.size === filteredSessions.length) {
       setSelectedIds(new Set());
     } else {
-      setSelectedIds(new Set(sessions.map(s => s.id)));
+      setSelectedIds(new Set(filteredSessions.map(s => s.id)));
     }
   };
 
@@ -107,6 +118,29 @@ export default function GalleryView({ sessions, sessionsLoading, activeSession, 
 
             {sessions.length > 0 && (
               <div className="gallery-list-header-actions">
+                <div className="gallery-filter-pills" role="group" aria-label="Filter by print status">
+                  <button
+                    type="button"
+                    className={`gallery-filter-pill ${printFilter === 'all' ? 'gallery-filter-pill--active' : ''}`}
+                    onClick={() => setPrintFilter('all')}
+                  >
+                    All ({allSessions.length})
+                  </button>
+                  <button
+                    type="button"
+                    className={`gallery-filter-pill ${printFilter === 'printed' ? 'gallery-filter-pill--active' : ''}`}
+                    onClick={() => setPrintFilter('printed')}
+                  >
+                    Printed ({printedSessionsCount})
+                  </button>
+                  <button
+                    type="button"
+                    className={`gallery-filter-pill ${printFilter === 'unprinted' ? 'gallery-filter-pill--active' : ''}`}
+                    onClick={() => setPrintFilter('unprinted')}
+                  >
+                    Not Printed ({unprintedSessionsCount})
+                  </button>
+                </div>
                 {isSelectMode ? (
                   <div className="gallery-bulk-bar">
                     <button
@@ -114,7 +148,7 @@ export default function GalleryView({ sessions, sessionsLoading, activeSession, 
                       className="bulk-action-btn bulk-action-btn--subtle"
                       onClick={toggleSelectAll}
                     >
-                      {selectedIds.size === sessions.length ? 'Deselect All' : 'Select All'}
+                      {filteredSessions.length > 0 && selectedIds.size === filteredSessions.length ? 'Deselect All' : 'Select All'}
                     </button>
                     <button
                       type="button"
@@ -157,17 +191,34 @@ export default function GalleryView({ sessions, sessionsLoading, activeSession, 
               <p>No sessions yet.</p>
             </div>
           )}
-          {!sessionsLoading && sessions.length > 0 && (
+          {!sessionsLoading && sessions.length > 0 && filteredSessions.length === 0 && (
+            <div className="gallery-empty">
+              <span className="gallery-empty-icon" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <PrinterLinearIcon size={48} color="var(--text-hint)" />
+              </span>
+              <p>No {printFilter === 'printed' ? 'printed' : 'unprinted'} strips yet.</p>
+            </div>
+          )}
+          {!sessionsLoading && filteredSessions.length > 0 && (
             <>
               <div className="session-grid">
                 {displayedSessions.map(session => {
                   const isSelected = selectedIds.has(session.id);
+                  const printRecord = stripPrintCounts[session.stripFilename];
+                  const printCopiesCount = printRecord?.copies || 0;
                   return (
                     <div
                       key={session.id}
                       className={`session-card ${isSelectMode ? 'session-card--selectable' : ''} ${isSelected ? 'session-card--selected' : ''}`}
                       onClick={() => (isSelectMode ? toggleSelectSession(session.id) : onSelect(session))}
                     >
+                      <span
+                        className={`session-print-badge ${printCopiesCount > 0 ? 'session-print-badge--printed' : 'session-print-badge--unprinted'}`}
+                        title={printCopiesCount > 0 ? `Printed ${printCopiesCount} time(s) (${printRecord.strips || printCopiesCount} strips)` : 'Not printed yet'}
+                      >
+                        <PrinterLinearIcon size={12} />
+                        {printCopiesCount > 0 ? `Printed ${printCopiesCount}×` : 'Not Printed'}
+                      </span>
                       {isSelectMode && (
                         <div className={`session-card-check ${isSelected ? 'session-card-check--active' : ''}`}>
                           {isSelected && <CheckLinearIcon size={14} color="#ffffff" strokeWidth={3} />}
@@ -183,20 +234,25 @@ export default function GalleryView({ sessions, sessionsLoading, activeSession, 
                       />
                       <div className="session-card-info">
                         <span className="session-card-date">{formatDate(session.date)}</span>
-                        <span className="session-card-count">{session.rawShots.length} shot{session.rawShots.length !== 1 ? 's' : ''}</span>
+                        <div className="session-card-meta-row">
+                          <span className="session-card-count">{session.rawShots.length} shot{session.rawShots.length !== 1 ? 's' : ''}</span>
+                          <span className={`session-card-print-meta ${printCopiesCount > 0 ? 'session-card-print-meta--printed' : ''}`}>
+                            {printCopiesCount > 0 ? `${printRecord?.strips || printCopiesCount} strips` : '0 prints'}
+                          </span>
+                        </div>
                       </div>
                     </div>
                   );
                 })}
               </div>
-              {visibleCount < sessions.length && (
+              {visibleCount < filteredSessions.length && (
                 <div className="gallery-pagination">
                   <button
                     type="button"
                     className="action-btn action-btn--outline"
                     onClick={() => setVisibleCount(prev => prev + PAGE_SIZE)}
                   >
-                    Load More Sessions ({displayedSessions.length} of {sessions.length})
+                    Load More Sessions ({displayedSessions.length} of {filteredSessions.length})
                   </button>
                 </div>
               )}
@@ -210,9 +266,15 @@ export default function GalleryView({ sessions, sessionsLoading, activeSession, 
               <AltArrowLeftLinearIcon size={16} /> Back to Sessions
             </button>
             <span className="gallery-detail-date">{formatDate(activeSession.date)}</span>
+            <span className={`gallery-detail-print-pill ${(activePrintRecord?.copies || 0) > 0 ? 'gallery-detail-print-pill--printed' : ''}`}>
+              <PrinterLinearIcon size={14} />
+              {(activePrintRecord?.copies || 0) > 0
+                ? `Printed ${activePrintRecord.copies}× (${activePrintRecord.strips || activePrintRecord.copies} strips)`
+                : 'Not printed yet'}
+            </span>
           </div>
           <div className={`three-col-layout three-col-layout--gallery ${isLandscape ? 'three-col-layout--landscape' : 'three-col-layout--portrait'}`}>
-            <RawShots frames={activeSession.rawShots} activeCss="none" onLightbox={onLightbox} loopUrl={activeSession.loopUrl} />
+            <RawShots frames={activeSession.rawShots} activeCss="none" onLightbox={onLightbox} loopUrl={activeSession.loopUrl} reelUrl={activeSession.reelUrl} />
             <div className="three-col-center">
               <img
                 src={activeSession.stripUrl}
@@ -271,8 +333,8 @@ export default function GalleryView({ sessions, sessionsLoading, activeSession, 
                     <button
                       type="button"
                       className="print-qty-btn"
-                      onClick={() => setPrintCopies(prev => Math.min(5, prev + 1))}
-                      disabled={isPrinting || printCopies >= 5}
+                      onClick={() => setPrintCopies(prev => prev + 1)}
+                      disabled={isPrinting}
                       aria-label="Increase copies"
                     >
                       <AddCircleLinearIcon size={22} />

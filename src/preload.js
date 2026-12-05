@@ -6,6 +6,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // shotIdx:   0-based index of this shot within the session
   captureDslr:   (sessionTs, shotIdx)             => ipcRenderer.invoke('capture-dslr',   sessionTs, shotIdx),
   captureWebcam: (base64Data, sessionTs, shotIdx) => ipcRenderer.invoke('capture-webcam', base64Data, sessionTs, shotIdx),
+  startDslrLiveView:    () => ipcRenderer.invoke('start-dslr-liveview'),
+  stopDslrLiveView:     () => ipcRenderer.invoke('stop-dslr-liveview'),
+  launchDigiCamControl: () => ipcRenderer.invoke('launch-digicamcontrol'),
 
   // ── Single-shot retake (Review step) ──────────────────────────────────────
   // mode: 'webcam' | 'dslr'
@@ -17,6 +20,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // filterType: 'normal' | 'bw' | 'bright' | 'vintage'
   processStrip: (rawFilepaths, templatePath, filterType, orientation, slots, fitMode, sessionTs) =>
     ipcRenderer.invoke('process-strip', rawFilepaths, templatePath, filterType, orientation, slots, fitMode, sessionTs),
+  saveSessionReel: (payload) =>
+    ipcRenderer.invoke('save-session-reel', payload),
 
   // ── Printing ──────────────────────────────────────────────────────────────
   // { stripFilename: string, copies: number, printerName?: string, paperType?: string, printQuality?: string, silent?: boolean }
@@ -64,6 +69,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   syncTemplatesToRemote: (templates, selectedTemplateId, step) =>
     ipcRenderer.invoke('sync-templates-to-remote', templates, selectedTemplateId, step),
   getRemoteControlUrl: () => ipcRenderer.invoke('get-remote-control-url'),
+  getRemoteControlUrls: () => ipcRenderer.invoke('get-remote-control-urls'),
+  getRemoteSecurity: () => ipcRenderer.invoke('get-remote-security'),
+  setRemoteSecurity: (opts) => ipcRenderer.invoke('set-remote-security', opts),
+  verifyRemoteSecurityPassword: (password) => ipcRenderer.invoke('verify-remote-security-password', password),
 
   // ── Utilities ──────────────────────────────────────────────────────────────
   pickTemplateFile:     ()             => ipcRenderer.invoke('pick-template-file'),

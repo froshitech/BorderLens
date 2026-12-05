@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   CheckLinearIcon,
   AltArrowRightLinearIcon,
+  GalleryLinearIcon,
 } from '@solar-icons/react';
 
 function TemplateThumbnail({ overlayPngPath, name, onLoadRatio }) {
@@ -29,7 +30,7 @@ function TemplateThumbnail({ overlayPngPath, name, onLoadRatio }) {
   );
 }
 
-function TemplateCard({ template, isSelected, onSelect }) {
+function TemplateCard({ template, isSelected, onSelect, isSingleRow }) {
   const [naturalRatio, setNaturalRatio] = useState(() => {
     if (template.width && template.height) {
       return template.width / template.height;
@@ -62,7 +63,7 @@ function TemplateCard({ template, isSelected, onSelect }) {
       )}
       <div
         className="tpl-preview-wrap"
-        style={naturalRatio ? { aspectRatio: `${naturalRatio}` } : undefined}
+        style={isSingleRow && naturalRatio ? { aspectRatio: `${naturalRatio}` } : undefined}
       >
         <TemplateThumbnail
           overlayPngPath={template.overlayPngPath}
@@ -78,6 +79,59 @@ function TemplateCard({ template, isSelected, onSelect }) {
         <span className="tpl-card-hint">{isSelected ? 'Ready for your session' : 'Tap to preview'}</span>
       </div>
     </div>
+  );
+}
+
+function TemplatePreviewPane({ selectedTemplate, onContinue }) {
+  if (!selectedTemplate) {
+    return (
+      <aside className="tpl-preview-pane tpl-preview-pane--empty" aria-label="Template preview">
+        <div className="tpl-preview-empty-icon">
+          <GalleryLinearIcon size={36} />
+        </div>
+        <h3>Tap a template to preview</h3>
+        <p>Select any design on the left to inspect it at full size before starting.</p>
+      </aside>
+    );
+  }
+
+  const isLandscape = selectedTemplate.layoutMode === 'landscape'
+    || selectedTemplate.orientation === 'landscape'
+    || (selectedTemplate.width && selectedTemplate.height && selectedTemplate.width > selectedTemplate.height);
+  const slotCount = Array.isArray(selectedTemplate.slots) && selectedTemplate.slots.length > 0
+    ? selectedTemplate.slots.length
+    : null;
+
+  return (
+    <aside className="tpl-preview-pane" aria-label="Selected template preview">
+      <div className="tpl-preview-pane-header">
+        <span className="tpl-action-eyebrow">Full Preview</span>
+        <span className="tpl-card-badge">{selectedTemplate.isCustom ? 'Custom' : 'Studio'}</span>
+      </div>
+      <div className="tpl-preview-stage">
+        <TemplateThumbnail
+          overlayPngPath={selectedTemplate.overlayPngPath}
+          name={selectedTemplate.name}
+        />
+      </div>
+      <div className="tpl-preview-pane-footer">
+        <div className="tpl-preview-meta">
+          <strong title={selectedTemplate.name}>{selectedTemplate.name}</strong>
+          <span>
+            {isLandscape ? 'Landscape' : 'Portrait'}
+            {slotCount ? ` • ${slotCount} ${slotCount === 1 ? 'shot' : 'shots'}` : ''}
+          </span>
+        </div>
+        <button
+          className="cta-btn tpl-preview-start-btn"
+          onClick={onContinue}
+          style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '0.45rem' }}
+        >
+          <span>Select &amp; Start</span>
+          <AltArrowRightLinearIcon size={18} />
+        </button>
+      </div>
+    </aside>
   );
 }
 
@@ -104,20 +158,36 @@ export default function TemplateSelect({ templates, selectedTemplate, onSelect, 
             </button>
           )}
         </div>
-      ) : (
-        <div className={`tpl-grid ${isSingleRow ? 'tpl-grid--single-row' : 'tpl-grid--multi-row'}`}>
+      ) : isSingleRow ? (
+        <div className="tpl-grid tpl-grid--single-row">
           {templates.map(template => (
             <TemplateCard
               key={template.id}
               template={template}
               isSelected={selectedTemplate?.id === template.id}
               onSelect={onSelect}
+              isSingleRow
             />
           ))}
         </div>
+      ) : (
+        <div className="tpl-multi-layout">
+          <div className="tpl-grid tpl-grid--multi-row">
+            {templates.map(template => (
+              <TemplateCard
+                key={template.id}
+                template={template}
+                isSelected={selectedTemplate?.id === template.id}
+                onSelect={onSelect}
+                isSingleRow={false}
+              />
+            ))}
+          </div>
+          <TemplatePreviewPane selectedTemplate={selectedTemplate} onContinue={onContinue} />
+        </div>
       )}
       {selectedTemplate && (
-        <div className="tpl-action-bar">
+        <div className={`tpl-action-bar ${isSingleRow ? '' : 'tpl-action-bar--mobile-only'}`}>
           <div>
             <span className="tpl-action-eyebrow">Template selected</span>
             <strong>{selectedTemplate.name}</strong>

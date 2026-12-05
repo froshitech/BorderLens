@@ -5,6 +5,7 @@ import {
   AddSquareLinearIcon,
   TrashBinTrashLinearIcon,
   MagicWand2LinearIcon,
+  PenLinearIcon,
 } from '@solar-icons/react';
 
 const MIN_SIZE = 40;
@@ -12,7 +13,7 @@ const MIN_SIZE = 40;
 export default function TemplateEditorView({
   template, templates = [], builtinTemplates = [], hiddenBuiltins = [], customTemplates = [],
   onToggleBuiltin, onToggleCustom, onAddTemplate, onSaveTemplate, onSelectTemplate,
-  onUpdateSlot, onUpdateFitMode, onAutoDetectSlots, onAddSlot, onDeleteSlot, onBack,
+  onUpdateSlot, onUpdateFitMode, onRenameTemplate, onAutoDetectSlots, onAddSlot, onDeleteSlot, onBack,
   onDeleteTemplate,
 }) {
   const canvasRef = useRef(null);
@@ -24,9 +25,16 @@ export default function TemplateEditorView({
   const [detectingSlots, setDetectingSlots] = useState(false);
   const [detectError, setDetectError] = useState(null);
   const [renderedSize, setRenderedSize] = useState(null);
+  const [editingId, setEditingId] = useState(null);
+  const [editingName, setEditingName] = useState('');
+  const [nameDraft, setNameDraft] = useState(template?.name || '');
   const width = imageDimensions?.width || template?.width || (template?.orientation === 'landscape' ? 1900 : 900);
   const height = imageDimensions?.height || template?.height || (template?.orientation === 'landscape' ? 900 : 1900);
   const slots = template?.slots || [];
+
+  useEffect(() => {
+    setNameDraft(template?.name || '');
+  }, [template?.id, template?.name]);
 
   useEffect(() => {
     let cancelled = false;
@@ -159,6 +167,25 @@ export default function TemplateEditorView({
     if (next) onSaveTemplate({ ...next, orientation: layoutMode, layoutMode });
   };
 
+  const startInlineRename = (item, event) => {
+    event?.stopPropagation();
+    setEditingId(item.id);
+    setEditingName(item.name || '');
+  };
+
+  const commitInlineRename = () => {
+    if (editingId && onRenameTemplate && editingName.trim()) {
+      onRenameTemplate(editingId, editingName.trim());
+    }
+    setEditingId(null);
+    setEditingName('');
+  };
+
+  const cancelInlineRename = () => {
+    setEditingId(null);
+    setEditingName('');
+  };
+
   return (
     <div className="template-editor-page">
       <header className="template-editor-header">
@@ -175,15 +202,53 @@ export default function TemplateEditorView({
           <h3>Tools &amp; Library</h3>
           <p>Choose a template, then drag slots to position them. Drag the orange corner to resize.</p>
           <div className="template-editor-library">
-            {templates.map(item => (
-              <div key={item.id} className={`template-editor-library-row ${item.id === template?.id ? 'template-editor-library-row--active' : ''}`}>
-                <button onClick={() => onSelectTemplate(item.id)}>{item.name}</button>
-                <label title="Show template on guest selection">
-                  <input type="checkbox" checked={item.isCustom ? item.enabled !== false : !hiddenBuiltins.includes(item.id)} onChange={() => item.isCustom ? onToggleCustom(item.id) : onToggleBuiltin(item.id)} />
-                  <span />
-                </label>
-              </div>
-            ))}
+            {templates.map(item => {
+              const isEditing = editingId === item.id;
+              return (
+                <div key={item.id} className={`template-editor-library-row ${item.id === template?.id ? 'template-editor-library-row--active' : ''}`}>
+                  {isEditing ? (
+                    <input
+                      type="text"
+                      className="template-editor-rename-input"
+                      value={editingName}
+                      autoFocus
+                      onFocus={e => e.target.select()}
+                      onChange={e => setEditingName(e.target.value)}
+                      onBlur={commitInlineRename}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') commitInlineRename();
+                        if (e.key === 'Escape') cancelInlineRename();
+                      }}
+                      aria-label={`Rename ${item.name}`}
+                    />
+                  ) : (
+                    <>
+                      <button
+                        className="template-editor-select-btn"
+                        onClick={() => onSelectTemplate(item.id)}
+                        onDoubleClick={e => startInlineRename(item, e)}
+                        title="Click to select, double-click to rename"
+                      >
+                        {item.name}
+                      </button>
+                      <button
+                        type="button"
+                        className="template-editor-rename-btn"
+                        onClick={e => startInlineRename(item, e)}
+                        title="Rename template"
+                        aria-label={`Rename ${item.name}`}
+                      >
+                        <PenLinearIcon size={13} />
+                      </button>
+                    </>
+                  )}
+                  <label title="Show template on guest selection">
+                    <input type="checkbox" checked={item.isCustom ? item.enabled !== false : !hiddenBuiltins.includes(item.id)} onChange={() => item.isCustom ? onToggleCustom(item.id) : onToggleBuiltin(item.id)} />
+                    <span />
+                  </label>
+                </div>
+              );
+            })}
           </div>
           <button className="settings-add-btn" onClick={() => addTemplate('portrait')} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '0.45rem' }}>
             <AddCircleLinearIcon size={16} /> Add Portrait Template
@@ -240,6 +305,31 @@ export default function TemplateEditorView({
             <span>{detectingSlots ? 'Detecting Slots…' : 'Auto-Detect Slots'}</span>
           </button>
           {detectError && <p className="settings-hint settings-hint--error">{detectError}</p>}
+          <label className="template-editor-fit-label">
+            Template name
+            <input
+              type="text"
+              className="template-editor-name-input"
+              value={nameDraft}
+              disabled={!template}
+              placeholder="Template name"
+              onChange={e => {
+                const val = e.target.value;
+                setNameDraft(val);
+                if (template && onRenameTemplate && val.trim()) {
+                  onRenameTemplate(template.id, val);
+                }
+              }}
+              onBlur={() => {
+                if (template && !nameDraft.trim()) {
+                  setNameDraft(template.name || '');
+                }
+              }}
+              onKeyDown={e => {
+                if (e.key === 'Enter') e.currentTarget.blur();
+              }}
+            />
+          </label>
           <label className="template-editor-fit-label">Fit mode<select value={template?.fitMode || 'cover'} onChange={event => template && onUpdateFitMode(template.id, event.target.value)} disabled={!template}>
             <option value="cover">Cover</option><option value="contain">Contain</option><option value="fill">Fill</option>
           </select></label>

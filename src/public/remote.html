@@ -224,9 +224,110 @@
       color: #666677;
       letter-spacing: 0.3px;
     }
+
+    /* ── Remote Password Lock Overlay ──────────────────────── */
+    .auth-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(11, 12, 16, 0.96);
+      backdrop-filter: blur(16px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 1.5rem;
+    }
+    .auth-overlay.visible {
+      display: flex;
+    }
+    .auth-card {
+      width: 100%;
+      max-width: 340px;
+      background: #171821;
+      border: 1px solid #2b2d3c;
+      border-radius: 18px;
+      padding: 1.5rem 1.35rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.85rem;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+    }
+    .auth-card h2 {
+      font-size: 18px;
+      font-weight: 800;
+      color: #fff;
+    }
+    .auth-card p {
+      font-size: 12.5px;
+      color: #9ca3af;
+      line-height: 1.45;
+    }
+    .auth-input {
+      width: 100%;
+      padding: 0.75rem 0.9rem;
+      border-radius: 10px;
+      border: 1px solid #34374a;
+      background: #0f1016;
+      color: #fff;
+      font-size: 15px;
+      outline: none;
+      user-select: text;
+      -webkit-user-select: text;
+    }
+    .auth-input:focus {
+      border-color: #ff3b30;
+    }
+    .auth-btn {
+      width: 100%;
+      padding: 0.8rem 1rem;
+      border-radius: 10px;
+      border: none;
+      background: linear-gradient(135deg, #ff4b45, #d32f2f);
+      color: #fff;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .auth-btn:disabled {
+      opacity: 0.6;
+      cursor: default;
+    }
+    .auth-err {
+      min-height: 1rem;
+      font-size: 12px;
+      font-weight: 600;
+      color: #f87171;
+    }
+    .lock-pill {
+      display: none;
+      margin-top: 0.2rem;
+      padding: 3px 10px;
+      border-radius: 999px;
+      border: 1px solid #303244;
+      background: #181922;
+      color: #cbd5e1;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .lock-pill.visible {
+      display: inline-block;
+    }
   </style>
 </head>
 <body>
+
+  <!-- Password Lock Overlay -->
+  <div id="authOverlay" class="auth-overlay" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+    <form class="auth-card" onsubmit="submitRemoteAuth(event)">
+      <div class="wordmark" style="font-size: 19px;">BORDER<span>-</span>LENS</div>
+      <h2 id="authTitle">Remote Locked</h2>
+      <p>Enter the operator password to unlock template selection and shutter control.</p>
+      <input id="authPasswordInput" class="auth-input" type="password" placeholder="Enter password" autocomplete="current-password" required />
+      <div id="authError" class="auth-err"></div>
+      <button id="authSubmitBtn" class="auth-btn" type="submit">Unlock Remote</button>
+    </form>
+  </div>
 
   <!-- Wordmark Header -->
   <div class="header">
@@ -235,6 +336,7 @@
       <span class="status-dot"></span>
       <span id="connText">Connected to Booth</span>
     </div>
+    <button id="lockRemoteBtn" class="lock-pill" type="button" onclick="lockRemoteSession()">Lock Remote</button>
   </div>
 
   <!-- Main Template Selection Grid -->
@@ -260,6 +362,82 @@
     let selectedTemplateId = null;
     let currentMode = 'select'; // 'select' | 'capture'
     let isBusy = false;
+    let remoteToken = '';
+    let authRequired = false;
+    try { remoteToken = sessionStorage.getItem('borderlens_remote_token') || ''; } catch (e) {}
+
+    const authOverlay = document.getElementById('authOverlay');
+    const authPasswordInput = document.getElementById('authPasswordInput');
+    const authError = document.getElementById('authError');
+    const authSubmitBtn = document.getElementById('authSubmitBtn');
+    const lockRemoteBtn = document.getElementById('lockRemoteBtn');
+
+    function showAuthOverlay(msg = '') {
+      authError.innerText = msg;
+      authOverlay.classList.add('visible');
+      setTimeout(() => authPasswordInput?.focus(), 60);
+    }
+
+    function hideAuthOverlay() {
+      authError.innerText = '';
+      authPasswordInput.value = '';
+      authOverlay.classList.remove('visible');
+    }
+
+    function setToken(token) {
+      remoteToken = token || '';
+      try {
+        if (remoteToken) sessionStorage.setItem('borderlens_remote_token', remoteToken);
+        else sessionStorage.removeItem('borderlens_remote_token');
+      } catch (e) {}
+    }
+
+    function lockRemoteSession() {
+      setToken('');
+      showAuthOverlay('');
+    }
+
+    async function authFetch(url, options = {}) {
+      const headers = { ...(options.headers || {}) };
+      if (remoteToken) headers['X-Remote-Token'] = remoteToken;
+      const res = await fetch(url, { ...options, headers });
+      if (res.status === 401) {
+        authRequired = true;
+        lockRemoteBtn.classList.add('visible');
+        setToken('');
+        showAuthOverlay('Password required to access remote control.');
+      }
+      return res;
+    }
+
+    async function submitRemoteAuth(event) {
+      event.preventDefault();
+      const password = authPasswordInput.value || '';
+      authSubmitBtn.disabled = true;
+      authError.innerText = '';
+      try {
+        const res = await fetch('/api/remote-auth', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+          setToken(data.token || '');
+          hideAuthOverlay();
+          lockRemoteBtn.classList.toggle('visible', authRequired);
+          loadTemplates();
+          checkStatus();
+        } else {
+          authError.innerText = data.error || 'Incorrect password.';
+          authPasswordInput.select();
+        }
+      } catch (e) {
+        authError.innerText = 'Could not reach booth server.';
+      } finally {
+        authSubmitBtn.disabled = false;
+      }
+    }
 
     const actionBtn = document.getElementById('action-btn');
     const btnIcon = document.getElementById('btn-icon');
@@ -286,7 +464,7 @@
     // ── Load Templates ──────────────────────────────────────────
     async function loadTemplates() {
       try {
-        const res = await fetch('/api/templates', { cache: 'no-store' });
+        const res = await authFetch('/api/templates', { cache: 'no-store' });
         if (!res.ok) throw new Error('Failed to load templates');
         const templates = await res.json();
         
@@ -329,7 +507,7 @@
       statusMsg.className = 'status-msg success';
 
       try {
-        await fetch('/api/select-template', {
+        await authFetch('/api/select-template', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ templateId: id })
@@ -354,7 +532,7 @@
         statusMsg.className = 'status-msg busy';
         
         try {
-          const res = await fetch('/api/proceed-to-camera', { method: 'POST' });
+          const res = await authFetch('/api/proceed-to-camera', { method: 'POST' });
           const data = await res.json().catch(() => ({}));
           if (res.ok && data.success) {
             updateButtonUI('capture');
@@ -379,7 +557,7 @@
         btnSub.innerText = 'WAITING…';
 
         try {
-          const res = await fetch('/api/trigger-shutter', {
+          const res = await authFetch('/api/trigger-shutter', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ timestamp: Date.now() })
@@ -417,7 +595,7 @@
     // ── Connection & Status Keepalive ───────────────────────────
     async function checkStatus() {
       try {
-        const res = await fetch('/api/booth-status', { cache: 'no-store' });
+        const res = await authFetch('/api/booth-status', { cache: 'no-store' });
         if (res.ok) {
           const data = await res.json();
           connBadge.className = 'status-badge';
@@ -440,10 +618,27 @@
       }
     }
 
-    loadTemplates();
-    setInterval(loadTemplates, 6000);
-    setInterval(checkStatus, 3500);
-    checkStatus();
+    async function initRemote() {
+      try {
+        const headers = remoteToken ? { 'X-Remote-Token': remoteToken } : {};
+        const res = await fetch('/api/remote-auth-status', { cache: 'no-store', headers });
+        if (res.ok) {
+          const auth = await res.json();
+          authRequired = Boolean(auth.required);
+          lockRemoteBtn.classList.toggle('visible', authRequired);
+          if (auth.required && !auth.authenticated) {
+            showAuthOverlay('');
+            return;
+          }
+        }
+      } catch (e) {}
+      loadTemplates();
+      checkStatus();
+    }
+
+    initRemote();
+    setInterval(() => { if (!authOverlay.classList.contains('visible')) loadTemplates(); }, 6000);
+    setInterval(() => { if (!authOverlay.classList.contains('visible')) checkStatus(); }, 3500);
   </script>
 </body>
 </html>

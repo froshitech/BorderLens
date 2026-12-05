@@ -3,10 +3,11 @@ import THEMES from '../themes.js';
 import {
   FILTERS, STEP_LABELS, PAUSE_BETWEEN_SHOTS_MS, FLASH_DURATION_MS, AUTO_PROCEED_SEC,
   LS_CUSTOM_TEMPLATES, LS_LAST_TEMPLATE, LS_MODE, LS_SELECTED_DEVICE, LS_MIRROR,
-  LS_SHOT_OVERRIDE, LS_COUNTDOWN_DURATION, LS_FLASH_ENABLED, LS_THEME, LS_CUSTOM_ACCENT,
+  LS_SHOT_OVERRIDE, LS_COUNTDOWN_DURATION, LS_PAUSE_BETWEEN_SHOTS, LS_FLASH_ENABLED, LS_REEL_ENABLED, LS_THEME, LS_CUSTOM_ACCENT, LS_PRINT_STATS, LS_STRIP_PRINT_COUNTS,
   makeSessionTs, lsGet, lsSet, normalizeCustomTemplates, formatDate, applyTheme,
   stopAllMediaStreams,
 } from '../utils/helpers.js';
+import { generateVerticalReelBlob } from '../utils/reelGenerator.js';
 
 export default function useBooth() {
   const [step, setStep] = useState('TEMPLATE_SELECTION');
@@ -24,7 +25,12 @@ export default function useBooth() {
     const saved = lsGet(LS_COUNTDOWN_DURATION, 3);
     return [3, 5, 10].includes(saved) ? saved : 3;
   });
+  const [pauseBetweenShots, setPauseBetweenShots] = useState(() => {
+    const saved = lsGet(LS_PAUSE_BETWEEN_SHOTS, 3);
+    return [1.5, 3, 5, 8, 10].includes(saved) ? saved : 3;
+  });
   const [flashEnabled, setFlashEnabled] = useState(() => lsGet(LS_FLASH_ENABLED, true));
+  const [reelEnabled, setReelEnabled] = useState(() => lsGet(LS_REEL_ENABLED, false));
   const [cloudQrMode, setCloudQrMode] = useState(() => lsGet('pb_cloud_qr_mode', 'local'));
   const [cloudStatus, setCloudStatus] = useState({ configured: false, online: false });
   const [hiddenBuiltins, setHiddenBuiltins] = useState(() => lsGet('pb_hidden_builtins', []));
@@ -45,15 +51,25 @@ export default function useBooth() {
   const [resultPhotoUrl, setResultPhotoUrl] = useState(null);
   const [resultShareUrl, setResultShareUrl] = useState(null);
   const [resultLoopUrl, setResultLoopUrl] = useState(null);
+  const [resultReelUrl, setResultReelUrl] = useState(null);
 
   // ── Camera ──────────────────────────────────────────────────────────────────
   const [isStreamReady,    setIsStreamReady]    = useState(false);
   const [devices,          setDevices]          = useState([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState(() => lsGet(LS_SELECTED_DEVICE, ''));
+  const [dslrLiveState,    setDslrLiveState]    = useState({
+    available: false,
+    streamUrl: null,
+    guiRunning: false,
+    canLaunchGui: false,
+    checking: false,
+    launching: false,
+  });
 
   // ── Shooting sequence ────────────────────────────────────────────────────────
   const [shotCount,      setShotCount]      = useState(2);
   const [countdown,      setCountdown]      = useState(null);
+  const [betweenShotsCountdown, setBetweenShotsCountdown] = useState(null);
   const [isCapturing,    setIsCapturing]    = useState(false);
   const [isProcessing,   setIsProcessing]   = useState(false);
   const [currentShotIdx, setCurrentShotIdx] = useState(0);
@@ -83,6 +99,21 @@ export default function useBooth() {
   const [stripLayout, setStripLayout] = useState(() => lsGet('pb_strip_layout', 'dual'));
   const [silentPrint, setSilentPrint] = useState(() => lsGet('pb_silent_print', true));
   const [printerToast, setPrinterToast] = useState(null);
+  const [eventPrintStats, setEventPrintStats] = useState(() => {
+    const saved = lsGet(LS_PRINT_STATS, null);
+    return {
+      eventName: saved?.eventName || '',
+      totalSheets: Number(saved?.totalSheets) || 0,
+      totalStrips: Number(saved?.totalStrips) || 0,
+      totalJobs: Number(saved?.totalJobs) || 0,
+      startedAt: saved?.startedAt || new Date().toISOString(),
+      lastPrintedAt: saved?.lastPrintedAt || null,
+    };
+  });
+  const [stripPrintCounts, setStripPrintCounts] = useState(() => {
+    const saved = lsGet(LS_STRIP_PRINT_COUNTS, {});
+    return saved && typeof saved === 'object' ? saved : {};
+  });
 
   // ── Refs ─────────────────────────────────────────────────────────────────────
   const videoRef          = useRef(null);
@@ -93,6 +124,15 @@ export default function useBooth() {
   const autoProceedRef    = useRef(null);
   const captureSequenceRef = useRef(0);
   const retakeStartedRef = useRef(null);
+  const burstTimerRef    = useRef(null);
+  const motionBurstRef   = useRef([]);
+  const reelEnabledRef   = useRef(reelEnabled);
+  const modeRef          = useRef(mode);
+  const mirrorRef        = useRef(mirror);
+
+  useEffect(() => { reelEnabledRef.current = reelEnabled; }, [reelEnabled]);
+  useEffect(() => { modeRef.current = mode; }, [mode]);
+  useEffect(() => { mirrorRef.current = mirror; }, [mirror]);
 
   // ─── Persist settings ────────────────────────────────────────────────────────
   useEffect(() => { lsSet(LS_MODE,   mode);   }, [mode]);
@@ -100,7 +140,9 @@ export default function useBooth() {
   useEffect(() => { lsSet(LS_MIRROR, mirror); }, [mirror]);
   useEffect(() => { lsSet(LS_SHOT_OVERRIDE, shotOverride); }, [shotOverride]);
   useEffect(() => { lsSet(LS_COUNTDOWN_DURATION, countdownDuration); }, [countdownDuration]);
+  useEffect(() => { lsSet(LS_PAUSE_BETWEEN_SHOTS, pauseBetweenShots); }, [pauseBetweenShots]);
   useEffect(() => { lsSet(LS_FLASH_ENABLED, flashEnabled); }, [flashEnabled]);
+  useEffect(() => { lsSet(LS_REEL_ENABLED, reelEnabled); }, [reelEnabled]);
   useEffect(() => { lsSet('pb_cloud_qr_mode', cloudQrMode); }, [cloudQrMode]);
   useEffect(() => { lsSet(LS_CUSTOM_TEMPLATES, customTemplates); }, [customTemplates]);
   useEffect(() => { lsSet(LS_THEME, activeTheme); }, [activeTheme]);
@@ -112,6 +154,8 @@ export default function useBooth() {
   useEffect(() => { lsSet('pb_print_quality', printQuality); }, [printQuality]);
   useEffect(() => { lsSet('pb_strip_layout', stripLayout); }, [stripLayout]);
   useEffect(() => { lsSet('pb_silent_print', silentPrint); }, [silentPrint]);
+  useEffect(() => { lsSet(LS_PRINT_STATS, eventPrintStats); }, [eventPrintStats]);
+  useEffect(() => { lsSet(LS_STRIP_PRINT_COUNTS, stripPrintCounts); }, [stripPrintCounts]);
 
   useEffect(() => {
     if (step !== 'SETTINGS') return;
@@ -246,12 +290,129 @@ export default function useBooth() {
     };
   }, [isCaptureViewActive, mode, selectedDeviceId, stopWebcam]);
 
+  const refreshDslrLiveView = useCallback(async () => {
+    if (!digiCamControlAvailable || !window.electronAPI?.startDslrLiveView) {
+      setDslrLiveState({ available: false, streamUrl: null, guiRunning: false, canLaunchGui: false, checking: false, launching: false });
+      return;
+    }
+    setDslrLiveState(prev => ({ ...prev, checking: true }));
+    try {
+      const res = await window.electronAPI.startDslrLiveView();
+      setDslrLiveState({
+        available: Boolean(res?.available),
+        streamUrl: res?.streamUrl || null,
+        guiRunning: Boolean(res?.guiRunning),
+        canLaunchGui: Boolean(res?.canLaunchGui),
+        checking: false,
+        launching: false,
+      });
+    } catch {
+      setDslrLiveState(prev => ({ ...prev, available: false, streamUrl: null, checking: false, launching: false }));
+    }
+  }, [digiCamControlAvailable]);
+
+  const launchDigiCamControlForLiveView = useCallback(async () => {
+    if (!window.electronAPI?.launchDigiCamControl) return;
+    setDslrLiveState(prev => ({ ...prev, launching: true }));
+    try {
+      const res = await window.electronAPI.launchDigiCamControl();
+      setDslrLiveState({
+        available: Boolean(res?.available),
+        streamUrl: res?.streamUrl || null,
+        guiRunning: Boolean(res?.guiRunning),
+        canLaunchGui: Boolean(res?.canLaunchGui),
+        checking: false,
+        launching: false,
+      });
+    } catch (err) {
+      setDslrLiveState(prev => ({ ...prev, launching: false }));
+      setError(err?.message || 'Could not launch digiCamControl.');
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    if (isCaptureViewActive && mode === 'dslr' && digiCamControlAvailable) {
+      setDslrLiveState(prev => ({ ...prev, checking: true }));
+      window.electronAPI?.startDslrLiveView?.()
+        .then(res => {
+          if (!active) return;
+          setDslrLiveState({
+            available: Boolean(res?.available),
+            streamUrl: res?.streamUrl || null,
+            guiRunning: Boolean(res?.guiRunning),
+            canLaunchGui: Boolean(res?.canLaunchGui),
+            checking: false,
+            launching: false,
+          });
+        })
+        .catch(() => {
+          if (active) setDslrLiveState(prev => ({ ...prev, available: false, streamUrl: null, checking: false }));
+        });
+    } else {
+      window.electronAPI?.stopDslrLiveView?.().catch?.(() => {});
+      setDslrLiveState(prev => ({ ...prev, available: false, streamUrl: null, checking: false, launching: false }));
+    }
+    return () => {
+      active = false;
+      if (mode === 'dslr') {
+        window.electronAPI?.stopDslrLiveView?.().catch?.(() => {});
+      }
+    };
+  }, [isCaptureViewActive, mode, digiCamControlAvailable]);
+
   const switchDevice = async (deviceId) => {
     setSelectedDeviceId(deviceId);
     stopWebcam();
   };
 
+  const stopMotionBurstSampler = (keepFrames = false) => {
+    if (burstTimerRef.current) {
+      clearInterval(burstTimerRef.current);
+      burstTimerRef.current = null;
+    }
+    const collected = keepFrames ? [...motionBurstRef.current] : [];
+    motionBurstRef.current = [];
+    return collected;
+  };
+
+  const captureWebcamBurstFrame = () => {
+    const video = videoRef.current;
+    if (!video || !video.videoWidth || !video.videoHeight) return null;
+    const maxW = 420;
+    const scale = Math.min(1, maxW / video.videoWidth);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+    canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    if (mirrorRef.current) {
+      ctx.translate(canvas.width, 0);
+      ctx.scale(-1, 1);
+    }
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.72);
+  };
+
+  const startMotionBurstSampler = () => {
+    stopMotionBurstSampler(false);
+    if (!reelEnabledRef.current || modeRef.current !== 'webcam') return;
+    const sample = () => {
+      try {
+        const frameDataUrl = captureWebcamBurstFrame();
+        if (!frameDataUrl) return;
+        motionBurstRef.current.push(frameDataUrl);
+        if (motionBurstRef.current.length > 14) {
+          motionBurstRef.current.shift();
+        }
+      } catch (_) {}
+    };
+    sample();
+    burstTimerRef.current = setInterval(sample, 85);
+  };
+
   const clearCountdown = () => {
+    stopMotionBurstSampler(false);
     if (countdownTimerRef.current) {
       clearTimeout(countdownTimerRef.current);
       countdownTimerRef.current = null;
@@ -261,6 +422,7 @@ export default function useBooth() {
       pauseTimeoutRef.current = null;
     }
     setCountdown(null);
+    setBetweenShotsCountdown(null);
   };
 
   useEffect(() => {
@@ -295,13 +457,43 @@ export default function useBooth() {
   const runCountdown = useCallback((onComplete) => {
     let current = countdownDuration;
     setCountdown(current);
+    if (current <= 1) startMotionBurstSampler();
     const tick = () => {
       current -= 1;
-      if (current > 0) { setCountdown(current); countdownTimerRef.current = setTimeout(tick, 1000); }
-      else { setCountdown('SMILE!'); countdownTimerRef.current = setTimeout(() => { setCountdown(null); onComplete(); }, 700); }
+      if (current > 0) {
+        if (current <= 1) startMotionBurstSampler();
+        setCountdown(current);
+        countdownTimerRef.current = setTimeout(tick, 1000);
+      } else {
+        if (!burstTimerRef.current) startMotionBurstSampler();
+        setCountdown('SMILE!');
+        countdownTimerRef.current = setTimeout(() => { setCountdown(null); onComplete(); }, 700);
+      }
     };
     countdownTimerRef.current = setTimeout(tick, 1000);
   }, [countdownDuration]);
+
+  const runBetweenShotsPause = useCallback((onComplete) => {
+    const totalSec = Number(pauseBetweenShots) || 0;
+    if (totalSec <= 0) {
+      onComplete();
+      return;
+    }
+    const stepMs = totalSec < 2 ? Math.round((totalSec * 1000) / 2) : 1000;
+    let remaining = totalSec < 2 ? 2 : Math.round(totalSec);
+    setBetweenShotsCountdown(remaining);
+    const tick = () => {
+      remaining -= 1;
+      if (remaining > 0) {
+        setBetweenShotsCountdown(remaining);
+        pauseTimeoutRef.current = setTimeout(tick, stepMs);
+      } else {
+        setBetweenShotsCountdown(null);
+        onComplete();
+      }
+    };
+    pauseTimeoutRef.current = setTimeout(tick, stepMs);
+  }, [pauseBetweenShots]);
 
   useEffect(() => {
     if (step !== 'LIVE_VIEW' || retakingIdx === null) return;
@@ -372,16 +564,19 @@ export default function useBooth() {
     const doCapture = async (shotIdx) => {
       try {
         if (captureSequenceRef.current !== sequence || step !== 'LIVE_VIEW') return;
+        const motionFrames = stopMotionBurstSampler(true);
         let rawPath;
         if (currentMode === 'webcam') {
-          rawPath = await window.electronAPI.captureWebcam(captureWebcamFrame(), ts, shotIdx);
+          const snapDataUrl = captureWebcamFrame();
+          rawPath = await window.electronAPI.captureWebcam(snapDataUrl, ts, shotIdx);
+          if (motionFrames.length > 0) motionFrames.push(snapDataUrl);
         } else {
           rawPath = await window.electronAPI.captureDslr(ts, shotIdx);
         }
         if (captureSequenceRef.current !== sequence || step !== 'LIVE_VIEW') return;
         const rawFilename = rawPath.split(/[\\/]/).pop();
         const frameUrl    = `http://localhost:3001/photos/${rawFilename}`;
-        collectedFrames.push({ path: rawPath, url: frameUrl });
+        collectedFrames.push({ path: rawPath, url: frameUrl, motionFrames });
         setRawFrames([...collectedFrames]);
         if (flashEnabled) {
           setShowFlash(true);
@@ -391,11 +586,11 @@ export default function useBooth() {
         setCapturedCount(nextIdx);
         if (nextIdx < totalShots) {
           setCurrentShotIdx(nextIdx);
-          pauseTimeoutRef.current = setTimeout(() => {
+          runBetweenShotsPause(() => {
             if (captureSequenceRef.current === sequence && step === 'LIVE_VIEW') {
               runCountdown(() => doCapture(nextIdx));
             }
-          }, PAUSE_BETWEEN_SHOTS_MS);
+          });
         } else {
           setIsCapturing(false);
           setStep('REVIEW_SHOTS');
@@ -430,6 +625,36 @@ export default function useBooth() {
       setResultPhotoUrl(photoUrl);
       setResultShareUrl(shareUrl);
       setResultLoopUrl(loopUrl || null);
+      setResultReelUrl(null);
+      if (reelEnabled && window.electronAPI.saveSessionReel) {
+        try {
+          const cssFilter = FILTERS.find(f => f.id === activeFilter)?.css || 'none';
+          const reelData = await generateVerticalReelBlob({
+            frames,
+            frameUrls: frames.map(f => f.url),
+            stripUrl: photoUrl,
+            templateSrc: templateThumbSrc,
+            templateInfo: {
+              ...templateInfo,
+              slots: selectedTemplate?.slots || templateInfo?.slots,
+            },
+            layoutMode: selectedTemplate?.layoutMode || selectedTemplate?.orientation || null,
+            fitMode: selectedTemplate?.fitMode || 'cover',
+            activeCss: cssFilter,
+          });
+          if (reelData?.arrayBuffer) {
+            const savedTs = filename.replace(/^strip_/, '').replace(/\.jpg$/, '') || ts || sessionTs;
+            const savedReel = await window.electronAPI.saveSessionReel({
+              sessionTs: savedTs,
+              buffer: new Uint8Array(reelData.arrayBuffer),
+              ext: reelData.ext,
+            });
+            setResultReelUrl(savedReel?.reelUrl || null);
+          }
+        } catch (reelErr) {
+          console.warn('[reel] Vertical reel export skipped:', reelErr?.message || reelErr);
+        }
+      }
       setStep('RESULT');
     } catch (err) {
       setError(err.message || 'Failed to process strip.');
@@ -452,9 +677,12 @@ export default function useBooth() {
   const doRetake = async (idx, sequence) => {
     try {
       if (captureSequenceRef.current !== sequence || step !== 'LIVE_VIEW') return;
+      const motionFrames = stopMotionBurstSampler(true);
       let rawPath;
       if (mode === 'webcam') {
-        rawPath = await window.electronAPI.captureSingleShot('webcam', captureWebcamFrame(), sessionTs, idx);
+        const snapDataUrl = captureWebcamFrame();
+        rawPath = await window.electronAPI.captureSingleShot('webcam', snapDataUrl, sessionTs, idx);
+        if (motionFrames.length > 0) motionFrames.push(snapDataUrl);
       } else {
         rawPath = await window.electronAPI.captureSingleShot('dslr', null, sessionTs, idx);
       }
@@ -466,7 +694,7 @@ export default function useBooth() {
       }
       setRawFrames(prev => {
         const next = [...prev];
-        next[idx] = { path: rawPath, url: frameUrl };
+        next[idx] = { path: rawPath, url: frameUrl, motionFrames };
         resetAutoProceed(next, sessionTs);
         return next;
       });
@@ -485,14 +713,14 @@ export default function useBooth() {
   // ─── Print ────────────────────────────────────────────────────────────────────
   const handlePrint = async (stripFilename, copies = 1, opts = {}) => {
     if (isPrinting) return;
-    const count = Math.max(1, Math.min(5, Number(copies) || 1));
+    const count = Math.max(1, Math.round(Number(copies) || 1));
     const activePaper = opts.paperType || paperType;
     const activeQuality = opts.printQuality || printQuality;
     const activeLayout = opts.stripLayout || stripLayout;
     const activeSilent = opts.silent !== undefined ? opts.silent : silentPrint;
     setIsPrinting(true); setPrintMsg(null);
     try {
-      await window.electronAPI.printStrip({
+      const printResult = await window.electronAPI.printStrip({
         stripFilename,
         copies: count,
         printerName: selectedPrinter || null,
@@ -501,11 +729,51 @@ export default function useBooth() {
         stripLayout: activeLayout,
         silent: activeSilent,
       });
+      const stripsPrinted = (printResult?.stripLayout === 'single' || printResult?.isLandscape)
+        ? count
+        : count * 2;
+      setEventPrintStats(prev => ({
+        ...prev,
+        totalSheets: (Number(prev.totalSheets) || 0) + count,
+        totalStrips: (Number(prev.totalStrips) || 0) + stripsPrinted,
+        totalJobs: (Number(prev.totalJobs) || 0) + 1,
+        startedAt: prev.startedAt || new Date().toISOString(),
+        lastPrintedAt: new Date().toISOString(),
+      }));
+      if (stripFilename) {
+        setStripPrintCounts(prev => {
+          const existing = prev[stripFilename] || { copies: 0, strips: 0, jobs: 0 };
+          return {
+            ...prev,
+            [stripFilename]: {
+              copies: (Number(existing.copies) || 0) + count,
+              strips: (Number(existing.strips) || 0) + stripsPrinted,
+              jobs: (Number(existing.jobs) || 0) + 1,
+              lastPrintedAt: new Date().toISOString(),
+            },
+          };
+        });
+      }
       const paperLabel = activePaper === 'matte' ? 'Matte Photo' : activePaper === 'glossy' ? 'Glossy' : 'Plain';
       const layoutLabel = activeLayout === 'single' ? 'Single Strip' : 'Dual Strips';
       setPrintMsg(`✅ Sent to printer! (${count} ${count === 1 ? 'copy' : 'copies'} • ${paperLabel} • ${layoutLabel})`);
     } catch (err) { setPrintMsg('❌ Print failed: ' + err.message); }
     finally { setIsPrinting(false); setTimeout(() => setPrintMsg(null), 4000); }
+  };
+
+  const resetEventPrintStats = () => {
+    setEventPrintStats(prev => ({
+      eventName: prev.eventName || '',
+      totalSheets: 0,
+      totalStrips: 0,
+      totalJobs: 0,
+      startedAt: new Date().toISOString(),
+      lastPrintedAt: null,
+    }));
+  };
+
+  const updateEventPrintName = (eventName) => {
+    setEventPrintStats(prev => ({ ...prev, eventName }));
   };
 
   const handlePrinterSave = async () => {
@@ -564,6 +832,7 @@ export default function useBooth() {
     setResultPhotoUrl(null);
     setResultShareUrl(null);
     setResultLoopUrl(null);
+    setResultReelUrl(null);
     setRawFrames([]);
     setRetakingIdx(null);
     setSessionTs(null);
@@ -646,6 +915,18 @@ export default function useBooth() {
     setSelectedTemplate(prev => prev?.id === id ? { ...prev, fitMode: normalizedFitMode } : prev);
     if (builtinTemplates.some(template => template.id === id)) {
       setBuiltinSlotOverrides(prev => ({ ...prev, [id]: { ...(prev[id] || {}), fitMode: normalizedFitMode } }));
+    }
+  };
+
+  const renameTemplate = (id, nextName) => {
+    const trimmed = String(nextName || '').trim();
+    if (!trimmed) return;
+    setCustomTemplates(prev => prev.map(template =>
+      template.id === id ? { ...template, name: trimmed } : template
+    ));
+    setSelectedTemplate(prev => prev?.id === id ? { ...prev, name: trimmed } : prev);
+    if (builtinTemplates.some(template => template.id === id)) {
+      setBuiltinSlotOverrides(prev => ({ ...prev, [id]: { ...(prev[id] || {}), name: trimmed } }));
     }
   };
 
@@ -757,7 +1038,16 @@ export default function useBooth() {
   const handleDeleteSession = async () => {
     if (!activeSession || !window.confirm('Delete this session and all of its photos permanently?')) return;
     try {
+      const deletedFilename = activeSession.stripFilename;
       await window.electronAPI.deleteSession(activeSession.id);
+      if (deletedFilename) {
+        setStripPrintCounts(prev => {
+          if (!prev[deletedFilename]) return prev;
+          const next = { ...prev };
+          delete next[deletedFilename];
+          return next;
+        });
+      }
       setActiveSession(null);
       setSessions(await window.electronAPI.listSessions());
     } catch (err) {
@@ -775,6 +1065,18 @@ export default function useBooth() {
 
     try {
       await window.electronAPI.deleteSessions(sessionIds);
+      setStripPrintCounts(prev => {
+        const next = { ...prev };
+        let changed = false;
+        for (const id of sessionIds) {
+          const fn = `strip_${id}.jpg`;
+          if (next[fn]) {
+            delete next[fn];
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
       if (activeSession && sessionIds.includes(activeSession.id)) {
         setActiveSession(null);
       }
@@ -970,17 +1272,18 @@ export default function useBooth() {
     step, setStep, stepLabels: STEP_LABELS, themes: THEMES,
     showFlash, lightboxUrl, lightboxLabel, closeLightbox, openLightbox,
     isProcessing, activeFilter, printMsg, printerToast, hideNavbar, openGallery, openSettings,
-    selectedTemplate, setActiveSession, activeSession, resultPhotoUrl, resultShareUrl, resultLoopUrl, rawFrames, activeCss,
+    selectedTemplate, setActiveSession, activeSession, resultPhotoUrl, resultShareUrl, resultLoopUrl, resultReelUrl, rawFrames, activeCss,
     resultFilename, isPrinting, handlePrint, handleNewSession, sessions, sessionsLoading, formatDate, handleDeleteSession, handleDeleteSessions,
-    outputDir, digiCamControlPath, digiCamControlAvailable, printers, selectedPrinter, mode, devices, selectedDeviceId, mirror, shotOverride, countdownDuration, flashEnabled,
+    outputDir, digiCamControlPath, digiCamControlAvailable, printers, selectedPrinter, mode, devices, selectedDeviceId, mirror, shotOverride, countdownDuration, pauseBetweenShots, flashEnabled, reelEnabled,
     builtinTemplates, hiddenBuiltins, customTemplates, activeTheme, customAccent, setActiveTheme, setCustomAccent,
-    saveCustomTemplate, handlePickCustomTemplate, handleRemoveCustomTemplate, toggleBuiltin, toggleCustomTemplate, updateCustomTemplateLayout, updateCustomTemplateSlots, updateCustomTemplateFitMode, addCustomTemplateSlot, deleteCustomTemplateSlot, detectCustomTemplateSlots, openTemplateEditor, closeTemplateEditor,
+    saveCustomTemplate, handlePickCustomTemplate, handleRemoveCustomTemplate, toggleBuiltin, toggleCustomTemplate, updateCustomTemplateLayout, updateCustomTemplateSlots, updateCustomTemplateFitMode, renameTemplate, addCustomTemplateSlot, deleteCustomTemplateSlot, detectCustomTemplateSlots, openTemplateEditor, closeTemplateEditor,
     templateEditorId, editorTemplate: allTemplates.find(template => template.id === templateEditorId) || allTemplates[0] || null,
-    allTemplates, handleTemplateSelect, allVisibleTpls, videoRef, isStreamReady, isCapturing, isCounting, countdown, shotCount, capturedCount, currentShotIdx,
+    allTemplates, handleTemplateSelect, allVisibleTpls, videoRef, isStreamReady, dslrLiveState, refreshDslrLiveView, launchDigiCamControlForLiveView, isCapturing, isCounting, countdown, betweenShotsCountdown, shotCount, capturedCount, currentShotIdx,
     captureDisabled, handleBackToTemplates, handleTakePhoto, switchDevice, error, retakingIdx, isRetaking, autoProceedSec, handleRetakeSingleShot,
     templateThumbSrc, templateInfo, clearAutoProceed, startAutoProceed, generateStrip, sessionTs, handlePrinterSave, handlePrinterTest,
     paperType, setPaperType, printQuality, setPrintQuality, stripLayout, setStripLayout, silentPrint, setSilentPrint, handleOpenPrinterPreferences,
-    setOutputDir, setDigiCamControlPath, setDigiCamControlAvailable, setSelectedPrinter, setMode, setSelectedDeviceId, setMirror, setShotOverride, setCountdownDuration, setFlashEnabled,
+    eventPrintStats, stripPrintCounts, resetEventPrintStats, updateEventPrintName,
+    setOutputDir, setDigiCamControlPath, setDigiCamControlAvailable, setSelectedPrinter, setMode, setSelectedDeviceId, setMirror, setShotOverride, setCountdownDuration, setPauseBetweenShots, setFlashEnabled, setReelEnabled,
     setError, setActiveFilter, closeSettings, changeTheme, selectOutputFolder, openOutputFolder, selectDigiCamControl,
     handleFilterChange, handleGenerateStrip, cloudQrMode, setCloudQrMode, cloudStatus, testCloudConnection,
     cloudConfigForm, handleSaveCloudConfig, handleResetCloudConfig,

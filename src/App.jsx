@@ -29,16 +29,17 @@ const App = () => {
   const {
     step, setStep, stepLabels, themes, showFlash, lightboxUrl, lightboxLabel, closeLightbox, openLightbox,
     isProcessing, activeFilter, printMsg, printerToast, hideNavbar, openGallery, openSettings, selectedTemplate, setActiveSession,
-    activeSession, resultPhotoUrl, resultShareUrl, resultLoopUrl, rawFrames, activeCss, resultFilename, isPrinting, handlePrint,
+    activeSession, resultPhotoUrl, resultShareUrl, resultLoopUrl, resultReelUrl, rawFrames, activeCss, resultFilename, isPrinting, handlePrint,
     handleNewSession, sessions, sessionsLoading, formatDate, handleDeleteSession, handleDeleteSessions, outputDir, digiCamControlPath, digiCamControlAvailable,
-    printers, selectedPrinter, mode, devices, selectedDeviceId, mirror, shotOverride, countdownDuration, flashEnabled, builtinTemplates, hiddenBuiltins, customTemplates,
-    activeTheme, customAccent, setActiveTheme, setCustomAccent, setCountdownDuration, setFlashEnabled, cloudQrMode, setCloudQrMode, cloudStatus, testCloudConnection, saveCustomTemplate, handlePickCustomTemplate, handleRemoveCustomTemplate,
+    printers, selectedPrinter, mode, devices, selectedDeviceId, mirror, shotOverride, countdownDuration, pauseBetweenShots, flashEnabled, reelEnabled, builtinTemplates, hiddenBuiltins, customTemplates,
+    activeTheme, customAccent, setActiveTheme, setCustomAccent, setCountdownDuration, setPauseBetweenShots, setFlashEnabled, setReelEnabled, cloudQrMode, setCloudQrMode, cloudStatus, testCloudConnection, saveCustomTemplate, handlePickCustomTemplate, handleRemoveCustomTemplate,
     cloudConfigForm, handleSaveCloudConfig, handleResetCloudConfig,
-    toggleBuiltin, toggleCustomTemplate, updateCustomTemplateLayout, updateCustomTemplateSlots, updateCustomTemplateFitMode, addCustomTemplateSlot, deleteCustomTemplateSlot, detectCustomTemplateSlots, openTemplateEditor, closeTemplateEditor, editorTemplate, allTemplates, handleTemplateSelect, allVisibleTpls, videoRef, isStreamReady, isCapturing, isCounting,
-    countdown, shotCount, capturedCount, currentShotIdx, captureDisabled, handleBackToTemplates, handleTakePhoto, switchDevice, error, retakingIdx,
+    toggleBuiltin, toggleCustomTemplate, updateCustomTemplateLayout, updateCustomTemplateSlots, updateCustomTemplateFitMode, renameTemplate, addCustomTemplateSlot, deleteCustomTemplateSlot, detectCustomTemplateSlots, openTemplateEditor, closeTemplateEditor, editorTemplate, allTemplates, handleTemplateSelect, allVisibleTpls, videoRef, isStreamReady, dslrLiveState, refreshDslrLiveView, launchDigiCamControlForLiveView, isCapturing, isCounting,
+    countdown, betweenShotsCountdown, shotCount, capturedCount, currentShotIdx, captureDisabled, handleBackToTemplates, handleTakePhoto, switchDevice, error, retakingIdx,
     isRetaking, autoProceedSec, handleRetakeSingleShot, templateThumbSrc, templateInfo, clearAutoProceed, startAutoProceed, generateStrip, sessionTs,
     handlePrinterSave, handlePrinterTest, setSelectedPrinter, setMode, setSelectedDeviceId, setMirror, setShotOverride,
     paperType, setPaperType, printQuality, setPrintQuality, stripLayout, setStripLayout, silentPrint, setSilentPrint, handleOpenPrinterPreferences,
+    eventPrintStats, stripPrintCounts, resetEventPrintStats, updateEventPrintName,
     setError, setActiveFilter, closeSettings, changeTheme, selectOutputFolder, openOutputFolder, selectDigiCamControl,
     handleFilterChange, handleGenerateStrip,
   } = useBooth();
@@ -57,7 +58,11 @@ const App = () => {
               <CloseCircleLinearIcon size={22} />
             </button>
             <p className="lightbox-label">{lightboxLabel}</p>
-            <img src={lightboxUrl} alt={lightboxLabel} className="lightbox-img" />
+            {/\.(mp4|webm)(\?|$)/i.test(lightboxUrl) ? (
+              <video src={lightboxUrl} controls autoPlay loop playsInline className="lightbox-img" />
+            ) : (
+              <img src={lightboxUrl} alt={lightboxLabel} className="lightbox-img" />
+            )}
           </div>
         </div>
       )}
@@ -95,29 +100,30 @@ const App = () => {
       {step === 'SETTINGS' ? (
         <Suspense fallback={<ViewLoading />}>
           <SettingsView
-            outputDir={outputDir} digiCamControlPath={digiCamControlPath} digiCamControlAvailable={digiCamControlAvailable} printers={printers} selectedPrinter={selectedPrinter} mode={mode} devices={devices} selectedDeviceId={selectedDeviceId} mirror={mirror} shotOverride={shotOverride} countdownDuration={countdownDuration} flashEnabled={flashEnabled} builtinTemplates={builtinTemplates} hiddenBuiltins={hiddenBuiltins} customTemplates={customTemplates} allVisibleTpls={allVisibleTpls} isPrinting={isPrinting} canTestPrint={Boolean(resultFilename || (activeSession && activeSession.stripFilename))}
+            outputDir={outputDir} digiCamControlPath={digiCamControlPath} digiCamControlAvailable={digiCamControlAvailable} printers={printers} selectedPrinter={selectedPrinter} mode={mode} devices={devices} selectedDeviceId={selectedDeviceId} mirror={mirror} shotOverride={shotOverride} countdownDuration={countdownDuration} pauseBetweenShots={pauseBetweenShots} flashEnabled={flashEnabled} reelEnabled={reelEnabled} builtinTemplates={builtinTemplates} hiddenBuiltins={hiddenBuiltins} customTemplates={customTemplates} allVisibleTpls={allVisibleTpls} isPrinting={isPrinting} canTestPrint={Boolean(resultFilename || (activeSession && activeSession.stripFilename))}
             onSelectOutput={selectOutputFolder} onOpenOutput={openOutputFolder} onSelectDigi={selectDigiCamControl}
             themes={themes} activeTheme={activeTheme} customAccent={customAccent} onThemeChange={changeTheme} onAccentChange={setCustomAccent}
             cloudQrMode={cloudQrMode} cloudStatus={cloudStatus} onCloudQrModeChange={setCloudQrMode} onTestCloud={testCloudConnection}
             cloudConfigForm={cloudConfigForm} onSaveCloudConfig={handleSaveCloudConfig} onResetCloudConfig={handleResetCloudConfig}
             onPrinterChange={setSelectedPrinter} onSavePrinter={handlePrinterSave} onTestPrint={handlePrinterTest}
             paperType={paperType} onPaperTypeChange={setPaperType} printQuality={printQuality} onPrintQualityChange={setPrintQuality} stripLayout={stripLayout} onStripLayoutChange={setStripLayout} silentPrint={silentPrint} onSilentPrintChange={setSilentPrint} onOpenPrinterPreferences={handleOpenPrinterPreferences}
-            onModeChange={setMode} onDeviceChange={switchDevice} onMirrorChange={setMirror} onShotOverride={setShotOverride} onCountdownDuration={setCountdownDuration} onFlashChange={setFlashEnabled} onOpenVisualEditor={openTemplateEditor} onBack={closeSettings}
+            eventPrintStats={eventPrintStats} onResetEventPrintStats={resetEventPrintStats} onUpdateEventPrintName={updateEventPrintName}
+            onModeChange={setMode} onDeviceChange={switchDevice} onMirrorChange={setMirror} onShotOverride={setShotOverride} onCountdownDuration={setCountdownDuration} onPauseBetweenShots={setPauseBetweenShots} onFlashChange={setFlashEnabled} onReelChange={setReelEnabled} onOpenVisualEditor={openTemplateEditor} onBack={closeSettings}
           />
         </Suspense>
       ) : step === 'TEMPLATE_EDITOR' ? (
         <Suspense fallback={<ViewLoading />}>
-          <TemplateEditorView template={editorTemplate} templates={allTemplates} builtinTemplates={builtinTemplates} hiddenBuiltins={hiddenBuiltins} customTemplates={customTemplates} onToggleBuiltin={toggleBuiltin} onToggleCustom={toggleCustomTemplate} onAddTemplate={handlePickCustomTemplate} onSaveTemplate={saveCustomTemplate} onSelectTemplate={openTemplateEditor} onUpdateSlot={updateCustomTemplateSlots} onUpdateFitMode={updateCustomTemplateFitMode} onAutoDetectSlots={() => detectCustomTemplateSlots(editorTemplate?.id)} onAddSlot={() => addCustomTemplateSlot(editorTemplate?.id)} onDeleteSlot={index => deleteCustomTemplateSlot(editorTemplate?.id, index)} onDeleteTemplate={handleRemoveCustomTemplate} onBack={closeTemplateEditor} />
+          <TemplateEditorView template={editorTemplate} templates={allTemplates} builtinTemplates={builtinTemplates} hiddenBuiltins={hiddenBuiltins} customTemplates={customTemplates} onToggleBuiltin={toggleBuiltin} onToggleCustom={toggleCustomTemplate} onAddTemplate={handlePickCustomTemplate} onSaveTemplate={saveCustomTemplate} onSelectTemplate={openTemplateEditor} onUpdateSlot={updateCustomTemplateSlots} onUpdateFitMode={updateCustomTemplateFitMode} onRenameTemplate={renameTemplate} onAutoDetectSlots={() => detectCustomTemplateSlots(editorTemplate?.id)} onAddSlot={() => addCustomTemplateSlot(editorTemplate?.id)} onDeleteSlot={index => deleteCustomTemplateSlot(editorTemplate?.id, index)} onDeleteTemplate={handleRemoveCustomTemplate} onBack={closeTemplateEditor} />
         </Suspense>
       ) : (
         <div className={'content ' + (hideNavbar ? 'content--fullscreen' : '')}>
           {step === 'TEMPLATE_SELECTION' && <TemplateSelect templates={allVisibleTpls} selectedTemplate={selectedTemplate} onSelect={handleTemplateSelect} onContinue={() => setStep('LIVE_VIEW')} onOpenEditor={openTemplateEditor} />}
-          {step === 'LIVE_VIEW' && <CameraView mode={mode} videoRef={videoRef} mirror={mirror} isStreamReady={isStreamReady} digiCamControlAvailable={digiCamControlAvailable} isCapturing={isCapturing} isCounting={isCounting} countdown={countdown} shotCount={shotCount} capturedCount={capturedCount} currentShotIdx={currentShotIdx} retakingIdx={retakingIdx} captureDisabled={captureDisabled} onStart={handleTakePhoto} onBack={handleBackToTemplates} error={error} rawFrames={rawFrames} />}
+          {step === 'LIVE_VIEW' && <CameraView mode={mode} videoRef={videoRef} mirror={mirror} isStreamReady={isStreamReady} digiCamControlAvailable={digiCamControlAvailable} dslrLiveState={dslrLiveState} onRetryDslrLiveView={refreshDslrLiveView} onLaunchDigiCamControl={launchDigiCamControlForLiveView} isCapturing={isCapturing} isCounting={isCounting} countdown={countdown} betweenShotsCountdown={betweenShotsCountdown} shotCount={shotCount} capturedCount={capturedCount} currentShotIdx={currentShotIdx} retakingIdx={retakingIdx} captureDisabled={captureDisabled} onStart={handleTakePhoto} onBack={handleBackToTemplates} error={error} rawFrames={rawFrames} />}
           {step === 'REVIEW_SHOTS' && <ReviewView rawFrames={rawFrames} activeFilter={activeFilter} activeCss={activeCss} retakingIdx={retakingIdx} isRetaking={isRetaking} isProcessing={isProcessing} templateThumbSrc={templateThumbSrc} templateInfo={{ ...templateInfo, slots: selectedTemplate?.slots || templateInfo?.slots }} fitMode={selectedTemplate?.fitMode || 'cover'} templateLayoutMode={selectedTemplate?.layoutMode || selectedTemplate?.orientation} shotCount={shotCount} autoProceedSec={autoProceedSec} onRetake={handleRetakeSingleShot} onFilter={handleFilterChange} onGenerate={handleGenerateStrip} error={error} />}
-          {step === 'RESULT' && <ResultView resultPhotoUrl={resultPhotoUrl} resultShareUrl={resultShareUrl} resultLoopUrl={resultLoopUrl} rawFrames={rawFrames} activeCss={activeCss} template={selectedTemplate} resultFilename={resultFilename} isPrinting={isPrinting} onPrint={handlePrint} paperType={paperType} onPaperTypeChange={setPaperType} printQuality={printQuality} onPrintQualityChange={setPrintQuality} stripLayout={stripLayout} onStripLayoutChange={setStripLayout} onNewSession={handleNewSession} onLightbox={openLightbox} cloudQrMode={cloudQrMode} />}
+          {step === 'RESULT' && <ResultView resultPhotoUrl={resultPhotoUrl} resultShareUrl={resultShareUrl} resultLoopUrl={resultLoopUrl} resultReelUrl={resultReelUrl} rawFrames={rawFrames} activeCss={activeCss} template={selectedTemplate} resultFilename={resultFilename} isPrinting={isPrinting} printRecord={resultFilename ? stripPrintCounts[resultFilename] : null} onPrint={handlePrint} paperType={paperType} onPaperTypeChange={setPaperType} printQuality={printQuality} onPrintQualityChange={setPrintQuality} stripLayout={stripLayout} onStripLayoutChange={setStripLayout} onNewSession={handleNewSession} onLightbox={openLightbox} cloudQrMode={cloudQrMode} />}
           {step === 'GALLERY' && (
             <Suspense fallback={<ViewLoading />}>
-              <GalleryView sessions={sessions} sessionsLoading={sessionsLoading} activeSession={activeSession} formatDate={formatDate} onSelect={setActiveSession} onBack={() => setActiveSession(null)} onBackToTemplates={handleBackToTemplates} onLightbox={openLightbox} onPrint={handlePrint} paperType={paperType} onPaperTypeChange={setPaperType} printQuality={printQuality} onPrintQualityChange={setPrintQuality} stripLayout={stripLayout} onStripLayoutChange={setStripLayout} onDelete={handleDeleteSession} onDeleteMultiple={handleDeleteSessions} cloudQrMode={cloudQrMode} />
+              <GalleryView sessions={sessions} sessionsLoading={sessionsLoading} activeSession={activeSession} formatDate={formatDate} onSelect={setActiveSession} onBack={() => setActiveSession(null)} onBackToTemplates={handleBackToTemplates} onLightbox={openLightbox} onPrint={handlePrint} stripPrintCounts={stripPrintCounts} paperType={paperType} onPaperTypeChange={setPaperType} printQuality={printQuality} onPrintQualityChange={setPrintQuality} stripLayout={stripLayout} onStripLayoutChange={setStripLayout} onDelete={handleDeleteSession} onDeleteMultiple={handleDeleteSessions} cloudQrMode={cloudQrMode} />
             </Suspense>
           )}
         </div>

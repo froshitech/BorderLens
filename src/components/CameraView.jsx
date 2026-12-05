@@ -1,16 +1,60 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AltArrowLeftLinearIcon,
   CameraLinearIcon,
   CameraBoldIcon,
   StarsLinearIcon,
   CheckLinearIcon,
+  RefreshLinearIcon,
 } from '@solar-icons/react';
 
 export default function CameraView({
-  mode, videoRef, mirror, isStreamReady, digiCamControlAvailable = true, isCapturing, isCounting, countdown,
+  mode, videoRef, mirror, isStreamReady, digiCamControlAvailable = true,
+  dslrLiveState = {}, onRetryDslrLiveView, onLaunchDigiCamControl,
+  isCapturing, isCounting, countdown, betweenShotsCountdown = null,
   shotCount, capturedCount, currentShotIdx, retakingIdx, captureDisabled, onStart, onBack, error, rawFrames = [],
 }) {
+  const [dslrFrameUrl, setDslrFrameUrl] = useState(null);
+  const [dslrFrameFailures, setDslrFrameFailures] = useState(0);
+
+  useEffect(() => {
+    const shouldStream = mode === 'dslr' && dslrLiveState?.available && dslrLiveState?.streamUrl;
+    if (!shouldStream) {
+      setDslrFrameUrl(null);
+      setDslrFrameFailures(0);
+      return undefined;
+    }
+    if (isCapturing && !isCounting && betweenShotsCountdown === null) {
+      return undefined;
+    }
+
+    let cancelled = false;
+    let timer = null;
+
+    const loadNextFrame = () => {
+      if (cancelled) return;
+      const url = `${dslrLiveState.streamUrl}?t=${Date.now()}`;
+      const img = new Image();
+      img.onload = () => {
+        if (cancelled) return;
+        setDslrFrameUrl(url);
+        setDslrFrameFailures(0);
+        timer = setTimeout(loadNextFrame, 65);
+      };
+      img.onerror = () => {
+        if (cancelled) return;
+        setDslrFrameFailures(prev => prev + 1);
+        timer = setTimeout(loadNextFrame, 350);
+      };
+      img.src = url;
+    };
+
+    loadNextFrame();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [mode, dslrLiveState?.available, dslrLiveState?.streamUrl, isCapturing, isCounting, betweenShotsCountdown]);
   useEffect(() => {
     const handleShortcut = (event) => {
       const target = event.target;
@@ -64,9 +108,25 @@ export default function CameraView({
         {mode === 'webcam' ? (
           <video ref={videoRef} autoPlay playsInline className="live-video"
             style={{ filter: 'none', transform: mirror ? 'scaleX(-1)' : 'none' }} />
+        ) : dslrFrameUrl ? (
+          <div className="live-dslr-stream-wrap">
+            <img
+              src={dslrFrameUrl}
+              alt="DSLR Live Preview"
+              className="live-video"
+              style={{ transform: mirror ? 'scaleX(-1)' : 'none' }}
+            />
+            {isCapturing && !isCounting && betweenShotsCountdown === null && (
+              <div className="live-dslr-capturing-overlay">
+                <div className="spinner-large" />
+                <p>Capturing Shot {Math.min(currentShotIdx + 1, shotCount)} of {shotCount}…</p>
+                <small className="live-dslr-subtext">Triggering DSLR shutter and transferring photo…</small>
+              </div>
+            )}
+          </div>
         ) : (
-          <div className={`live-dslr-bg ${isCapturing && !isCounting ? 'live-dslr-bg--capturing' : ''}`}>
-            {isCapturing && !isCounting ? (
+          <div className={`live-dslr-bg ${isCapturing && !isCounting && betweenShotsCountdown === null ? 'live-dslr-bg--capturing' : ''}`}>
+            {isCapturing && !isCounting && betweenShotsCountdown === null ? (
               <>
                 <div className="spinner-large" />
                 <p>Capturing Shot {Math.min(currentShotIdx + 1, shotCount)} of {shotCount}…</p>
@@ -80,13 +140,59 @@ export default function CameraView({
                 <p>digiCamControl Not Found</p>
                 <small className="live-dslr-subtext">Choose your digiCamControl folder in Settings → Storage &amp; System.</small>
               </>
+            ) : dslrLiveState?.available ? (
+              <>
+                <div className="spinner-large" />
+                <p>Starting DSLR Live View…</p>
+                <small className="live-dslr-subtext">
+                  {dslrFrameFailures >= 10
+                    ? 'Waiting for camera Live View frames. Make sure the DSLR is powered on and connected.'
+                    : 'Opening camera live preview via digiCamControl…'}
+                </small>
+                {dslrFrameFailures >= 10 && onRetryDslrLiveView && (
+                  <button type="button" className="live-dslr-action-btn" onClick={onRetryDslrLiveView}>
+                    <RefreshLinearIcon size={15} /> Retry Live View
+                  </button>
+                )}
+              </>
             ) : (
               <>
                 <div className="dslr-icon" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                   <CameraLinearIcon size={52} color="var(--accent)" />
                 </div>
                 <p>DSLR Ready</p>
-                <small className="live-dslr-subtext">Ready via digiCamControl</small>
+                <small className="live-dslr-subtext">
+                  {dslrLiveState?.launching
+                    ? 'Launching digiCamControl for Live View…'
+                    : dslrLiveState?.checking
+                      ? 'Checking digiCamControl Live View…'
+                      : dslrLiveState?.guiRunning
+                        ? 'For live preview, enable Webserver (port 5513) in digiCamControl Settings → Webserver.'
+                        : 'Capture works now, or launch digiCamControl with Webserver enabled for live preview.'}
+                </small>
+                <div className="live-dslr-actions">
+                  {dslrLiveState?.canLaunchGui && !dslrLiveState?.guiRunning && onLaunchDigiCamControl && (
+                    <button
+                      type="button"
+                      className="live-dslr-action-btn"
+                      onClick={onLaunchDigiCamControl}
+                      disabled={dslrLiveState?.launching}
+                    >
+                      <CameraLinearIcon size={15} />
+                      {dslrLiveState?.launching ? 'Launching digiCamControl…' : 'Launch digiCamControl Live View'}
+                    </button>
+                  )}
+                  {onRetryDslrLiveView && (
+                    <button
+                      type="button"
+                      className="live-dslr-action-btn"
+                      onClick={onRetryDslrLiveView}
+                      disabled={dslrLiveState?.checking || dslrLiveState?.launching}
+                    >
+                      <RefreshLinearIcon size={15} /> Retry Live View
+                    </button>
+                  )}
+                </div>
               </>
             )}
           </div>
@@ -98,6 +204,16 @@ export default function CameraView({
           <div className="countdown-overlay">
             {shotCount > 1 && <ShotProgress shotCount={shotCount} capturedCount={capturedCount} currentShotIdx={currentShotIdx} />}
             <span key={String(countdown)} className={`countdown-number ${countdown === 'SMILE!' ? 'countdown-smile' : ''}`}>{countdown}</span>
+          </div>
+        )}
+        {!isCounting && betweenShotsCountdown !== null && (
+          <div className="live-prep-overlay">
+            {shotCount > 1 && <ShotProgress shotCount={shotCount} capturedCount={capturedCount} currentShotIdx={currentShotIdx} />}
+            <div className="live-prep-card">
+              <span className="live-prep-eyebrow">Nice shot! Strike your next pose</span>
+              <strong>Get ready for Shot {Math.min(capturedCount + 1, shotCount)}</strong>
+              <span className="live-prep-timer">Next countdown in {betweenShotsCountdown}s</span>
+            </div>
           </div>
         )}
         {!isCapturing && !isCounting && (
@@ -116,7 +232,7 @@ export default function CameraView({
             </button>
           </div>
         )}
-        {isCapturing && !isCounting && shotCount > 1 && (
+        {isCapturing && !isCounting && betweenShotsCountdown === null && shotCount > 1 && (
           <ShotProgress shotCount={shotCount} capturedCount={capturedCount} currentShotIdx={currentShotIdx} />
         )}
         {error && <div className="live-error-bar">{error}</div>}

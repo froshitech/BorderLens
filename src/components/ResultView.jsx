@@ -12,8 +12,8 @@ import {
 } from '@solar-icons/react';
 import PrintOptionsModal from './PrintOptionsModal.jsx';
 
-export default function ResultView({ resultPhotoUrl, resultShareUrl, resultLoopUrl, rawFrames, activeCss,
-  template, resultFilename, isPrinting, onPrint, paperType = 'matte', onPaperTypeChange, printQuality = 'high', onPrintQualityChange,
+export default function ResultView({ resultPhotoUrl, resultShareUrl, resultLoopUrl, resultReelUrl, rawFrames, activeCss,
+  template, resultFilename, isPrinting, printRecord = null, onPrint, paperType = 'matte', onPaperTypeChange, printQuality = 'high', onPrintQualityChange,
   stripLayout = 'dual', onStripLayoutChange, onNewSession, onLightbox, cloudQrMode = 'local' }) {
   const [cloudShareUrl, setCloudShareUrl] = useState(null);
   const [cloudLoading, setCloudLoading] = useState(false);
@@ -44,7 +44,7 @@ export default function ResultView({ resultPhotoUrl, resultShareUrl, resultLoopU
   return (
     <>
     <div className={`three-col-layout ${isLandscape ? 'three-col-layout--landscape' : 'three-col-layout--portrait'}`}>
-      <RawShots frames={rawFrames} activeCss={activeCss} onLightbox={onLightbox} loopUrl={resultLoopUrl} />
+      <RawShots frames={rawFrames} activeCss={activeCss} onLightbox={onLightbox} loopUrl={resultLoopUrl} reelUrl={resultReelUrl} />
       <div className="three-col-center">
         <img src={resultPhotoUrl} alt="Final strip" className="final-strip-img" onClick={() => onLightbox(resultPhotoUrl, 'Your strip')} />
       </div>
@@ -89,8 +89,8 @@ export default function ResultView({ resultPhotoUrl, resultShareUrl, resultLoopU
               <button
                 type="button"
                 className="print-qty-btn"
-                onClick={() => setPrintCopies(prev => Math.min(5, prev + 1))}
-                disabled={isPrinting || printCopies >= 5}
+                onClick={() => setPrintCopies(prev => prev + 1)}
+                disabled={isPrinting}
                 aria-label="Increase copies"
               >
                 <AddCircleLinearIcon size={22} />
@@ -132,6 +132,12 @@ export default function ResultView({ resultPhotoUrl, resultShareUrl, resultLoopU
             <PrinterLinearIcon size={18} />
             <span>{isPrinting ? 'Printing…' : `Print ${printCopies} ${printCopies === 1 ? 'Copy' : 'Copies'}`}</span>
           </button>
+          {(printRecord?.copies || 0) > 0 && (
+            <p className="result-print-status">
+              <PrinterLinearIcon size={13} />
+              Printed {printRecord.copies}× ({printRecord.strips || printRecord.copies} strips)
+            </p>
+          )}
           <button
             className="cta-btn new-session-btn"
             onClick={onNewSession}
@@ -163,7 +169,7 @@ export default function ResultView({ resultPhotoUrl, resultShareUrl, resultLoopU
   );
 }
 
-export function RawShots({ frames, activeCss, onLightbox, loopUrl }) {
+export function RawShots({ frames, activeCss, onLightbox, loopUrl, reelUrl }) {
   return (
     <div className="three-col-left">
       <div className="raw-shots-section">
@@ -177,12 +183,24 @@ export function RawShots({ frames, activeCss, onLightbox, loopUrl }) {
           ))}
         </div>
       </div>
-      {loopUrl && (
-        <div className="gif-section">
-          <p className="col-label">Animated GIF</p>
-          <div className="gif-container" onClick={() => onLightbox && onLightbox(loopUrl, 'Animated GIF')}>
-            <img className="boomerang-preview raw-shots-boomerang" src={loopUrl} alt="Boomerang preview" />
-          </div>
+      {(loopUrl || reelUrl) && (
+        <div className="motion-exports-row">
+          {loopUrl && (
+            <div className="gif-section">
+              <p className="col-label">Animated GIF</p>
+              <div className="gif-container" onClick={() => onLightbox && onLightbox(loopUrl, 'Animated GIF')}>
+                <img className="boomerang-preview raw-shots-boomerang" src={loopUrl} alt="Boomerang preview" />
+              </div>
+            </div>
+          )}
+          {reelUrl && (
+            <div className="gif-section reel-section">
+              <p className="col-label">9:16 Reel</p>
+              <div className="gif-container reel-container" onClick={() => onLightbox && onLightbox(reelUrl, '9:16 Vertical Reel')}>
+                <video className="reel-preview" src={reelUrl} autoPlay loop muted playsInline />
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

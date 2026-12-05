@@ -42,6 +42,8 @@ import {
   CopyBoldIcon,
   DocumentLinearIcon,
   DocumentBoldIcon,
+  LockPasswordLinearIcon,
+  LockPasswordUnlockedLinearIcon,
 } from '@solar-icons/react';
 
 const TABS = [
@@ -61,16 +63,30 @@ export default function SettingsView({
   stripLayout = 'dual', onStripLayoutChange,
   silentPrint = true, onSilentPrintChange,
   onOpenPrinterPreferences,
-  mode, devices = [], selectedDeviceId, mirror, shotOverride, countdownDuration, flashEnabled,
+  eventPrintStats = { eventName: '', totalSheets: 0, totalStrips: 0, totalJobs: 0, startedAt: null, lastPrintedAt: null },
+  onResetEventPrintStats,
+  onUpdateEventPrintName,
+  mode, devices = [], selectedDeviceId, mirror, shotOverride, countdownDuration, pauseBetweenShots = 3, flashEnabled, reelEnabled = false,
   builtinTemplates = [], hiddenBuiltins = [], customTemplates = [], allVisibleTpls = [],
   isPrinting, canTestPrint, onSelectOutput, onOpenOutput, onSelectDigi,
   cloudQrMode, cloudStatus, onCloudQrModeChange, onTestCloud,
   cloudConfigForm, onSaveCloudConfig, onResetCloudConfig,
   onPrinterChange, onSavePrinter, onTestPrint, onModeChange, onDeviceChange, onMirrorChange,
-  onShotOverride, onCountdownDuration, onFlashChange, onOpenVisualEditor, onBack,
+  onShotOverride, onCountdownDuration, onPauseBetweenShots, onFlashChange, onReelChange, onOpenVisualEditor, onBack,
 }) {
   const [activeTab, setActiveTab] = useState('appearance');
   const [remoteUrl, setRemoteUrl] = useState('');
+  const [remoteUrls, setRemoteUrls] = useState([]);
+  const [remoteError, setRemoteError] = useState('');
+  const [remoteLoading, setRemoteLoading] = useState(false);
+  const [remoteSecurity, setRemoteSecurity] = useState({ hasPassword: false, lockSettingsTab: false });
+  const [remoteTabUnlocked, setRemoteTabUnlocked] = useState(false);
+  const [remoteTabUnlockInput, setRemoteTabUnlockInput] = useState('');
+  const [remoteTabUnlockError, setRemoteTabUnlockError] = useState('');
+  const [remotePasswordInput, setRemotePasswordInput] = useState('');
+  const [showRemotePassword, setShowRemotePassword] = useState(false);
+  const [remoteSecurityMsg, setRemoteSecurityMsg] = useState(null);
+  const [savingRemoteSecurity, setSavingRemoteSecurity] = useState(false);
   const [cloudForm, setCloudForm] = useState({
     cloudName: cloudConfigForm?.cloudName || '',
     apiKey: cloudConfigForm?.apiKey || '',
@@ -151,13 +167,132 @@ export default function SettingsView({
     }
   };
 
+  const refreshRemoteUrls = async () => {
+    setRemoteLoading(true);
+    setRemoteError('');
+    try {
+      if (window.electronAPI?.getRemoteControlUrls) {
+        try {
+          const info = await window.electronAPI.getRemoteControlUrls();
+          if (info?.urls?.length) {
+            setRemoteUrls(info.urls);
+            setRemoteUrl(prev => (prev && info.urls.some(u => u.url === prev) ? prev : info.primaryUrl));
+            return;
+          }
+          if (info?.primaryUrl) {
+            setRemoteUrls([]);
+            setRemoteUrl(info.primaryUrl);
+            return;
+          }
+        } catch (_) {
+          // Fall back to legacy getRemoteControlUrl if main process has not restarted yet.
+        }
+      }
+      const url = await window.electronAPI?.getRemoteControlUrl?.();
+      if (url) {
+        setRemoteUrls([]);
+        setRemoteUrl(url);
+      } else {
+        setRemoteError('Could not detect a local network URL. Restart the app or click Refresh Network.');
+      }
+    } catch (err) {
+      setRemoteError(err?.message || 'Could not acquire local network address.');
+    } finally {
+      setRemoteLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab !== 'remote' && remoteUrl) return;
+    refreshRemoteUrls();
+  }, [activeTab]);
+
   useEffect(() => {
     let active = true;
-    window.electronAPI?.getRemoteControlUrl?.().then(url => {
-      if (active && url) setRemoteUrl(url);
-    }).catch(() => {});
+    window.electronAPI?.getRemoteSecurity?.()
+      .then(sec => {
+        if (active && sec) {
+          setRemoteSecurity({
+            hasPassword: Boolean(sec.hasPassword),
+            lockSettingsTab: Boolean(sec.lockSettingsTab),
+          });
+        }
+      })
+      .catch(() => {});
     return () => { active = false; };
   }, []);
+
+  const handleSaveRemotePassword = async (e) => {
+    e?.preventDefault?.();
+    const trimmed = remotePasswordInput.trim();
+    if (!trimmed) {
+      setRemoteSecurityMsg({ type: 'error', text: 'Enter a password first (or click Remove Password).' });
+      return;
+    }
+    setSavingRemoteSecurity(true);
+    setRemoteSecurityMsg(null);
+    try {
+      const updated = await window.electronAPI.setRemoteSecurity({
+        password: trimmed,
+        lockSettingsTab: remoteSecurity.hasPassword ? remoteSecurity.lockSettingsTab : true,
+      });
+      setRemoteSecurity(updated);
+      setRemoteTabUnlocked(true);
+      setRemotePasswordInput('');
+      setRemoteSecurityMsg({ type: 'success', text: 'Remote password saved! Phones and locked Settings will now require it.' });
+    } catch (err) {
+      setRemoteSecurityMsg({ type: 'error', text: err?.message || 'Could not save password.' });
+    } finally {
+      setSavingRemoteSecurity(false);
+    }
+  };
+
+  const handleRemoveRemotePassword = async () => {
+    setSavingRemoteSecurity(true);
+    setRemoteSecurityMsg(null);
+    try {
+      const updated = await window.electronAPI.setRemoteSecurity({ password: '', lockSettingsTab: false });
+      setRemoteSecurity(updated);
+      setRemotePasswordInput('');
+      setRemoteTabUnlocked(false);
+      setRemoteSecurityMsg({ type: 'success', text: 'Remote password removed. Open access restored.' });
+    } catch (err) {
+      setRemoteSecurityMsg({ type: 'error', text: err?.message || 'Could not remove password.' });
+    } finally {
+      setSavingRemoteSecurity(false);
+    }
+  };
+
+  const handleToggleLockSettingsTab = async (checked) => {
+    if (!remoteSecurity.hasPassword) return;
+    setSavingRemoteSecurity(true);
+    setRemoteSecurityMsg(null);
+    try {
+      const updated = await window.electronAPI.setRemoteSecurity({ lockSettingsTab: checked });
+      setRemoteSecurity(updated);
+      if (checked) setRemoteTabUnlocked(true);
+    } catch (err) {
+      setRemoteSecurityMsg({ type: 'error', text: err?.message || 'Could not update tab lock setting.' });
+    } finally {
+      setSavingRemoteSecurity(false);
+    }
+  };
+
+  const handleUnlockRemoteTab = async (e) => {
+    e?.preventDefault?.();
+    setRemoteTabUnlockError('');
+    try {
+      const res = await window.electronAPI?.verifyRemoteSecurityPassword?.(remoteTabUnlockInput);
+      if (res?.ok) {
+        setRemoteTabUnlocked(true);
+        setRemoteTabUnlockInput('');
+      } else {
+        setRemoteTabUnlockError('Incorrect password.');
+      }
+    } catch (err) {
+      setRemoteTabUnlockError(err?.message || 'Could not verify password.');
+    }
+  };
 
   const totalVisibleTemplates = Array.isArray(allVisibleTpls) && allVisibleTpls.length > 0
     ? allVisibleTpls.length
@@ -351,6 +486,22 @@ export default function SettingsView({
                   <span className="toggle-track"><span className="toggle-thumb" /></span>
                   <span>Use screen flash effect on capture</span>
                 </label>
+
+                <div className="camera-source-divider" />
+
+                <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                  <CameraLinearIcon size={16} /> 9:16 Living Strip Reel
+                </h3>
+                <p className="settings-hint">Animates the photos moving inside each strip frame (live pose burst on webcam, gentle pan/zoom on DSLR) and exports a 9:16 MP4/WebM for IG Stories &amp; TikTok. Off by default to save storage.</p>
+                <label className="settings-toggle">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(reelEnabled)}
+                    onChange={event => onReelChange?.(event.target.checked)}
+                  />
+                  <span className="toggle-track"><span className="toggle-thumb" /></span>
+                  <span><strong>Generate 9:16 Living Strip Reel</strong><small>{reelEnabled ? 'Enabled — photos move inside the strip frames and save alongside each session.' : 'Disabled — only JPEG strip and Boomerang GIF are saved.'}</small></span>
+                </label>
               </section>
 
               <section className="settings-section">
@@ -367,6 +518,25 @@ export default function SettingsView({
                       onClick={() => onCountdownDuration(duration)}
                     >
                       {duration} Seconds
+                    </button>
+                  ))}
+                </div>
+
+                <div className="camera-source-divider" />
+
+                <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                  <ClockCircleLinearIcon size={16} /> Pause Between Shots
+                </h3>
+                <p className="settings-hint">Extra preparation countdown after each photo before the next shot begins.</p>
+                <div className="settings-pill-group" role="group" aria-label="Pause between shots">
+                  {[1.5, 3, 5, 8, 10].map(sec => (
+                    <button
+                      key={sec}
+                      type="button"
+                      className={`settings-pill ${pauseBetweenShots === sec ? 'settings-pill--active' : ''}`}
+                      onClick={() => onPauseBetweenShots?.(sec)}
+                    >
+                      {sec === 1.5 ? '1.5 Seconds (Quick)' : `${sec} Seconds`}
                     </button>
                   ))}
                 </div>
@@ -407,6 +577,66 @@ export default function SettingsView({
                 </h2>
                 <p>Configure default thermal or inkjet photo printers, paper media type, and test physical output.</p>
               </div>
+
+              <section className="settings-section event-print-counter-section">
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
+                  <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', margin: 0 }}>
+                    <PrinterLinearIcon size={18} /> Event Print Counter
+                  </h3>
+                  <button
+                    type="button"
+                    className="settings-pill"
+                    onClick={() => {
+                      if ((eventPrintStats.totalSheets || 0) === 0 && (eventPrintStats.totalJobs || 0) === 0) return;
+                      if (window.confirm('Reset the event print counter back to 0?')) {
+                        onResetEventPrintStats?.();
+                      }
+                    }}
+                    disabled={(eventPrintStats.totalSheets || 0) === 0 && (eventPrintStats.totalJobs || 0) === 0}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', padding: '0.35rem 0.75rem', fontSize: '0.75rem' }}
+                  >
+                    <RefreshCircleLinearIcon size={14} /> Reset Counter
+                  </button>
+                </div>
+                <p className="settings-hint">
+                  Tracks every physical print sent during your event with no per-session copy limits.
+                </p>
+                <div className="event-print-stats-grid">
+                  <div className="event-print-stat-card">
+                    <span className="event-print-stat-label">Sheets Printed</span>
+                    <strong className="event-print-stat-value">{eventPrintStats.totalSheets || 0}</strong>
+                    <small>4×6 / native pages</small>
+                  </div>
+                  <div className="event-print-stat-card">
+                    <span className="event-print-stat-label">Total Strips / Photos</span>
+                    <strong className="event-print-stat-value">{eventPrintStats.totalStrips || 0}</strong>
+                    <small>Includes dual strips</small>
+                  </div>
+                  <div className="event-print-stat-card">
+                    <span className="event-print-stat-label">Print Jobs</span>
+                    <strong className="event-print-stat-value">{eventPrintStats.totalJobs || 0}</strong>
+                    <small>Completed requests</small>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap', marginTop: '0.85rem' }}>
+                  <input
+                    type="text"
+                    className="settings-select"
+                    style={{ flex: '1 1 220px' }}
+                    value={eventPrintStats.eventName || ''}
+                    onChange={e => onUpdateEventPrintName?.(e.target.value)}
+                    placeholder="Event label (e.g. School Fair 2026)"
+                    aria-label="Event label"
+                  />
+                  <span style={{ fontSize: '0.74rem', color: 'var(--text-hint)' }}>
+                    {eventPrintStats.lastPrintedAt
+                      ? `Last print: ${new Date(eventPrintStats.lastPrintedAt).toLocaleString()}`
+                      : eventPrintStats.startedAt
+                        ? `Counter started: ${new Date(eventPrintStats.startedAt).toLocaleDateString()}`
+                        : 'Ready to track'}
+                  </span>
+                </div>
+              </section>
 
               <section className="settings-section">
                 <h3>Windows Printer Selection</h3>
@@ -722,14 +952,160 @@ export default function SettingsView({
                 <p>Configure hands-free mobile shutter controls and Cloudinary QR sharing.</p>
               </div>
 
-              <section className="settings-section remote-shutter-section">
-                <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-                  <SmartphoneLinearIcon size={18} /> Remote Mobile Shutter Control
-                </h3>
+              {remoteSecurity.hasPassword && remoteSecurity.lockSettingsTab && !remoteTabUnlocked ? (
+                <section className="settings-section" style={{ maxWidth: '460px' }}>
+                  <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                    <LockPasswordLinearIcon size={18} color="var(--accent)" /> Remote &amp; Network Locked
+                  </h3>
+                  <p className="settings-hint">
+                    Enter your operator password to view the remote QR code, network settings, and Cloudinary credentials.
+                  </p>
+                  <form onSubmit={handleUnlockRemoteTab} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', marginTop: '0.75rem' }}>
+                    <input
+                      type="password"
+                      className="settings-select"
+                      value={remoteTabUnlockInput}
+                      onChange={e => setRemoteTabUnlockInput(e.target.value)}
+                      placeholder="Enter remote password"
+                      autoFocus
+                    />
+                    {remoteTabUnlockError && (
+                      <p className="settings-hint settings-hint--error" style={{ margin: 0 }}>{remoteTabUnlockError}</p>
+                    )}
+                    <button
+                      type="submit"
+                      className="cta-btn"
+                      style={{ alignSelf: 'flex-start', padding: '0.65rem 1.4rem', fontSize: '0.88rem', display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}
+                    >
+                      <LockPasswordUnlockedLinearIcon size={16} /> Unlock Remote &amp; Network
+                    </button>
+                  </form>
+                </section>
+              ) : (
+                <>
+              <section className="settings-section">
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
+                  <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', margin: 0 }}>
+                    {remoteSecurity.hasPassword ? <LockPasswordLinearIcon size={18} color="#10b981" /> : <LockPasswordUnlockedLinearIcon size={18} />}
+                    Remote &amp; Network Security
+                  </h3>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                    <span className={`remote-security-badge ${remoteSecurity.hasPassword ? 'remote-security-badge--protected' : ''}`}>
+                      {remoteSecurity.hasPassword ? 'Password Protected' : 'Open Access'}
+                    </span>
+                    {remoteSecurity.hasPassword && remoteSecurity.lockSettingsTab && (
+                      <button
+                        type="button"
+                        className="settings-pill"
+                        onClick={() => setRemoteTabUnlocked(false)}
+                        style={{ padding: '0.3rem 0.7rem', fontSize: '0.72rem' }}
+                      >
+                        Lock Tab
+                      </button>
+                    )}
+                  </div>
+                </div>
                 <p className="settings-hint">
-                  only ITSC should scan this QR code with any phone connected to the same Wi-Fi network to select templates and trigger the countdown hands-free.
+                  Protect the mobile remote shutter URL (<code>/remote</code>) and optionally lock this Settings tab with a simple password. Guest photo download QRs remain accessible.
                 </p>
-                {remoteUrl ? (
+                <form onSubmit={handleSaveRemotePassword} style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap', alignItems: 'center', marginTop: '0.75rem' }}>
+                  <div style={{ position: 'relative', flex: '1 1 220px' }}>
+                    <input
+                      type={showRemotePassword ? 'text' : 'password'}
+                      className="settings-select"
+                      style={{ width: '100%', paddingRight: '2.4rem' }}
+                      value={remotePasswordInput}
+                      onChange={e => setRemotePasswordInput(e.target.value)}
+                      placeholder={remoteSecurity.hasPassword ? 'Enter new password to change' : 'Set a simple password (e.g. 1234)'}
+                      aria-label="Remote security password"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowRemotePassword(prev => !prev)}
+                      style={{ position: 'absolute', right: '0.55rem', top: '50%', transform: 'translateY(-50%)', border: 0, background: 'transparent', color: 'var(--text-hint)', cursor: 'pointer', display: 'inline-flex' }}
+                      aria-label={showRemotePassword ? 'Hide password' : 'Show password'}
+                    >
+                      {showRemotePassword ? <EyeClosedLinearIcon size={16} /> : <EyeLinearIcon size={16} />}
+                    </button>
+                  </div>
+                  <button
+                    type="submit"
+                    className="settings-pill settings-pill--active"
+                    disabled={savingRemoteSecurity}
+                    style={{ padding: '0.6rem 1.05rem' }}
+                  >
+                    {remoteSecurity.hasPassword ? 'Update Password' : 'Set Password'}
+                  </button>
+                  {remoteSecurity.hasPassword && (
+                    <button
+                      type="button"
+                      className="settings-pill"
+                      disabled={savingRemoteSecurity}
+                      onClick={handleRemoveRemotePassword}
+                      style={{ padding: '0.6rem 1rem', color: 'var(--red)', borderColor: 'rgba(239, 68, 68, 0.35)' }}
+                    >
+                      Remove Password
+                    </button>
+                  )}
+                </form>
+
+                {remoteSecurity.hasPassword && (
+                  <label className="settings-toggle" style={{ marginTop: '0.85rem' }}>
+                    <input
+                      type="checkbox"
+                      checked={remoteSecurity.lockSettingsTab}
+                      onChange={e => handleToggleLockSettingsTab(e.target.checked)}
+                      disabled={savingRemoteSecurity}
+                    />
+                    <span className="toggle-track"><span className="toggle-thumb" /></span>
+                    <span>
+                      <strong>Require Password to Open Remote &amp; Network Tab</strong>
+                      <small>Locks this Settings tab whenever you open Settings until unlocked with your password.</small>
+                    </span>
+                  </label>
+                )}
+
+                {remoteSecurityMsg && (
+                  <p className={`settings-hint ${remoteSecurityMsg.type === 'error' ? 'settings-hint--error' : ''}`} style={{ marginTop: '0.6rem', color: remoteSecurityMsg.type === 'success' ? '#10b981' : undefined }}>
+                    {remoteSecurityMsg.text}
+                  </p>
+                )}
+              </section>
+
+              <section className="settings-section remote-shutter-section">
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
+                  <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', margin: 0 }}>
+                    <SmartphoneLinearIcon size={18} /> Remote Mobile Shutter Control
+                  </h3>
+                  <button
+                    type="button"
+                    className="settings-pill"
+                    onClick={refreshRemoteUrls}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', padding: '0.35rem 0.75rem', fontSize: '0.75rem' }}
+                  >
+                    <RefreshCircleLinearIcon size={14} /> Refresh Network
+                  </button>
+                </div>
+                <p className="settings-hint">
+                  Scan this QR code with a phone connected to the <strong>same Wi-Fi or mobile hotspot</strong> as this PC. Local remote control does not work from mobile data (4G/5G) or separate/isolated guest networks.
+                </p>
+                {remoteUrls.length > 1 && (
+                  <div className="settings-pill-group" role="group" aria-label="Network adapter" style={{ marginBottom: '0.75rem' }}>
+                    {remoteUrls.map(item => (
+                      <button
+                        key={item.url}
+                        type="button"
+                        className={`settings-pill ${remoteUrl === item.url ? 'settings-pill--active' : ''}`}
+                        onClick={() => setRemoteUrl(item.url)}
+                      >
+                        {item.name} ({item.ip})
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {remoteError ? (
+                  <p className="settings-hint settings-hint--error">{remoteError}</p>
+                ) : remoteUrl && !remoteUrl.includes('127.0.0.1') ? (
                   <div className="remote-shutter-qr-card">
                     <div className="remote-shutter-qr-wrap">
                       <QRCodeSVG value={remoteUrl} size={130} bgColor="#ffffff" fgColor="#111827" level="M" />
@@ -740,12 +1116,16 @@ export default function SettingsView({
                       </span>
                       <a href={remoteUrl} target="_blank" rel="noreferrer" className="remote-shutter-url">{remoteUrl}</a>
                       <p className="settings-hint">
-                        Open in mobile Safari or Chrome to trigger shutter, browse templates, or monitor booth status remotely.
+                        If it keeps loading on a new Wi-Fi network: make sure both devices are on the same hotspot/Wi-Fi, set the Windows network profile to <strong>Private</strong> (or allow BorderLens in Windows Firewall for port 3001), and click <strong>Refresh Network</strong>.
                       </p>
                     </div>
                   </div>
-                ) : (
+                ) : remoteLoading ? (
                   <p className="settings-hint">Acquiring local network address...</p>
+                ) : (
+                  <p className="settings-hint settings-hint--error">
+                    No active Wi-Fi or Ethernet connection detected. Connect this PC to Wi-Fi or a mobile hotspot, then click <strong>Refresh Network</strong>.
+                  </p>
                 )}
               </section>
 
@@ -943,6 +1323,8 @@ export default function SettingsView({
                   </ol>
                 </div>
               </section>
+                </>
+              )}
             </>
           )}
 

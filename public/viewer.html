@@ -92,6 +92,7 @@
     const params = new URLSearchParams(window.location.search);
     const strip = params.get('strip');
     const gif = params.get('gif');
+    const reel = params.get('reel');
     let raws = [];
     try { raws = JSON.parse(params.get('raws') || '[]'); } catch { raws = []; }
 
@@ -139,10 +140,41 @@
       section.appendChild(grid);
       content.appendChild(section);
     }
+    function videoCard(url, label, className, filename) {
+      const card = document.createElement('div');
+      card.className = className || 'card';
+      const video = document.createElement('video');
+      video.className = 'asset';
+      video.src = url;
+      video.controls = true;
+      video.autoplay = true;
+      video.loop = true;
+      video.muted = true;
+      video.playsInline = true;
+      video.style.aspectRatio = '9 / 16';
+      video.style.objectFit = 'contain';
+      video.style.background = '#0d0d12';
+      const link = document.createElement('a');
+      link.className = 'download';
+      link.href = attachmentUrl(url);
+      link.textContent = '📥 Download ' + label;
+      link.download = filename || '';
+      link.rel = 'noopener';
+      card.append(video, link);
+      return card;
+    }
+
     if (gif) {
       const section = document.createElement('section');
       section.innerHTML = '<h2>Animated Boomerang</h2>';
       section.appendChild(imageCard(gif, 'Boomerang', 'card', 'boomerang.gif'));
+      content.appendChild(section);
+    }
+    if (reel) {
+      const section = document.createElement('section');
+      section.innerHTML = '<h2>9:16 Vertical Reel</h2>';
+      const ext = reel.toLowerCase().includes('.webm') ? 'webm' : 'mp4';
+      section.appendChild(videoCard(reel, 'Vertical Reel', 'card', `vertical-reel.${ext}`));
       content.appendChild(section);
     }
     if (!content.children.length) {

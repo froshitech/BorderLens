@@ -26,9 +26,13 @@ export const LS_SELECTED_DEVICE = 'pb_selected_device_id';
 export const LS_MIRROR = 'pb_mirror';
 export const LS_SHOT_OVERRIDE = 'pb_shot_override';
 export const LS_COUNTDOWN_DURATION = 'pb_countdown_duration';
+export const LS_PAUSE_BETWEEN_SHOTS = 'pb_pause_between_shots';
 export const LS_FLASH_ENABLED = 'pb_flash_enabled';
+export const LS_REEL_ENABLED = 'pb_reel_enabled';
 export const LS_THEME = 'pb_theme';
 export const LS_CUSTOM_ACCENT = 'pb_custom_accent';
+export const LS_PRINT_STATS = 'pb_event_print_stats';
+export const LS_STRIP_PRINT_COUNTS = 'pb_strip_print_counts';
 
 export function makeSessionTs() {
   return new Date().toISOString().replace(/[:.]/g, '-');

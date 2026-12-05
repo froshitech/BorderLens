@@ -1,5 +1,6 @@
 const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const dotenv = require('dotenv');
 const { exec, execFile, spawn } = require('child_process');
 const http = require('http');
@@ -22,6 +23,7 @@ let DIGI_CAM_DIR = null;
 const DIGI_WS_BASE = 'http://localhost:5513';
 let DIGI_CMD = '';
 let DIGI_REMOTE = '';
+let DIGI_GUI = '';
 let activeDslrProcess = null;
 let dslrCaptureLock = Promise.resolve();
 let mainWindow = null;
@@ -54,10 +56,40 @@ server.use(express.json());
 server.use((req, res, next) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Remote-Token');
   if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
 });
+
+let remoteAccessPasswordHash = '';
+let lockRemoteSettingsTab = false;
+const remoteAuthTokens = new Set();
+
+function hashRemotePassword(password) {
+  return crypto.createHash('sha256').update(String(password || '')).digest('hex');
+}
+
+function verifyRemotePassword(password) {
+  if (!remoteAccessPasswordHash) return true;
+  const candidate = Buffer.from(hashRemotePassword(password), 'utf8');
+  const expected = Buffer.from(remoteAccessPasswordHash, 'utf8');
+  if (candidate.length !== expected.length) return false;
+  return crypto.timingSafeEqual(candidate, expected);
+}
+
+function extractRemoteToken(req) {
+  const headerToken = req.headers['x-remote-token'];
+  if (typeof headerToken === 'string' && headerToken.trim()) return headerToken.trim();
+  if (typeof req.query?.token === 'string' && req.query.token.trim()) return req.query.token.trim();
+  return '';
+}
+
+function requireRemoteAuth(req, res, next) {
+  if (!remoteAccessPasswordHash) return next();
+  const token = extractRemoteToken(req);
+  if (token && remoteAuthTokens.has(token)) return next();
+  return res.status(401).json({ error: 'Remote password required', authRequired: true });
+}
 
 function getRemoteHtmlPath() {
   const candidates = [
@@ -82,8 +114,30 @@ server.get('/remote', (req, res) => {
   return res.status(404).send('Remote control page not found.');
 });
 
+// ── /api/remote-auth-status & /api/remote-auth ─────────────────────────────
+server.get('/api/remote-auth-status', (req, res) => {
+  const token = extractRemoteToken(req);
+  res.json({
+    required: Boolean(remoteAccessPasswordHash),
+    authenticated: !remoteAccessPasswordHash || Boolean(token && remoteAuthTokens.has(token)),
+  });
+});
+
+server.post('/api/remote-auth', (req, res) => {
+  const password = String(req.body?.password ?? '');
+  if (!remoteAccessPasswordHash) {
+    return res.json({ success: true, token: '' });
+  }
+  if (!verifyRemotePassword(password)) {
+    return res.status(401).json({ success: false, error: 'Incorrect password.' });
+  }
+  const token = crypto.randomBytes(24).toString('hex');
+  remoteAuthTokens.add(token);
+  return res.json({ success: true, token });
+});
+
 // ── /api/trigger-shutter — mobile remote capture trigger ────────────────────
-server.post('/api/trigger-shutter', (req, res) => {
+server.post('/api/trigger-shutter', requireRemoteAuth, (req, res) => {
   if (mainWindow && mainWindow.webContents) {
     mainWindow.webContents.send('remote-trigger-capture');
     res.json({ success: true, message: 'Shutter triggered' });
@@ -102,6 +156,7 @@ server.get('/api/ping', (req, res) => {
     success: true,
     booth: 'BorderLens',
     ready: Boolean(mainWindow && mainWindow.webContents),
+    authRequired: Boolean(remoteAccessPasswordHash),
     step: remoteCurrentStep,
     mode: remoteCurrentStep === 'LIVE_VIEW' ? 'capture' : 'select',
     selectedTemplateId: remoteSelectedTemplateId,
@@ -109,7 +164,7 @@ server.get('/api/ping', (req, res) => {
 });
 
 // ── /api/booth-status — get current booth step & selection ──────────────────
-server.get('/api/booth-status', (req, res) => {
+server.get('/api/booth-status', requireRemoteAuth, (req, res) => {
   res.json({
     step: remoteCurrentStep,
     selectedTemplateId: remoteSelectedTemplateId,
@@ -118,7 +173,7 @@ server.get('/api/booth-status', (req, res) => {
 });
 
 // ── /api/proceed-to-camera — advance booth from templates to camera ─────────
-server.post('/api/proceed-to-camera', (req, res) => {
+server.post('/api/proceed-to-camera', requireRemoteAuth, (req, res) => {
   remoteCurrentStep = 'LIVE_VIEW';
   if (mainWindow && mainWindow.webContents) {
     mainWindow.webContents.send('remote-proceed-to-camera');
@@ -129,7 +184,9 @@ server.post('/api/proceed-to-camera', (req, res) => {
 });
 
 // ── /api/templates — get active templates for mobile remote ──────────────────
-server.get('/api/templates', (req, res) => {
+server.get('/api/templates', requireRemoteAuth, (req, res) => {
+  const token = extractRemoteToken(req);
+  const tokenQuery = token ? `?token=${encodeURIComponent(token)}` : '';
   const list = remoteTemplatesList || [];
   const formatted = list.map(t => ({
     id: t.id,
@@ -137,13 +194,13 @@ server.get('/api/templates', (req, res) => {
     layoutMode: t.layoutMode || t.orientation || 'portrait',
     isCustom: Boolean(t.isCustom),
     isSelected: t.id === remoteSelectedTemplateId,
-    thumbnail: `/api/template-thumb/${t.id}`,
+    thumbnail: `/api/template-thumb/${t.id}${tokenQuery}`,
   }));
   res.json(formatted);
 });
 
 // ── /api/template-thumb/:id — serve thumbnail PNG for mobile remote ─────────
-server.get('/api/template-thumb/:id', async (req, res) => {
+server.get('/api/template-thumb/:id', requireRemoteAuth, async (req, res) => {
   const { id } = req.params;
   const target = (remoteTemplatesList || []).find(t => t.id === id);
   let filePath = target?.overlayPngPath;
@@ -174,7 +231,7 @@ server.get('/api/template-thumb/:id', async (req, res) => {
 });
 
 // ── /api/select-template — mobile remote selects a template ─────────────────
-server.post('/api/select-template', (req, res) => {
+server.post('/api/select-template', requireRemoteAuth, (req, res) => {
   const { templateId } = req.body || {};
   if (!templateId) return res.status(400).json({ error: 'Missing templateId' });
 
@@ -193,6 +250,53 @@ ipcMain.handle('get-remote-control-url', () => {
   const ip = getLocalIPv4Address();
   return `http://${ip}:${PORT}/remote`;
 });
+
+try { ipcMain.removeHandler('get-remote-control-urls'); } catch (_) {}
+ipcMain.handle('get-remote-control-urls', () => {
+  const candidates = getLocalIPv4Candidates();
+  const primaryIp = candidates[0]?.address || '127.0.0.1';
+  return {
+    primaryUrl: `http://${primaryIp}:${PORT}/remote`,
+    urls: candidates.map(c => ({
+      name: c.name,
+      ip: c.address,
+      url: `http://${c.address}:${PORT}/remote`,
+    })),
+  };
+});
+
+try { ipcMain.removeHandler('get-remote-security'); } catch (_) {}
+ipcMain.handle('get-remote-security', () => ({
+  hasPassword: Boolean(remoteAccessPasswordHash),
+  lockSettingsTab: Boolean(remoteAccessPasswordHash && lockRemoteSettingsTab),
+}));
+
+try { ipcMain.removeHandler('set-remote-security'); } catch (_) {}
+ipcMain.handle('set-remote-security', (event, { password, lockSettingsTab } = {}) => {
+  if (password !== undefined) {
+    const trimmed = String(password || '').trim();
+    if (trimmed) {
+      remoteAccessPasswordHash = hashRemotePassword(trimmed);
+    } else {
+      remoteAccessPasswordHash = '';
+      lockRemoteSettingsTab = false;
+    }
+    remoteAuthTokens.clear();
+  }
+  if (lockSettingsTab !== undefined) {
+    lockRemoteSettingsTab = Boolean(remoteAccessPasswordHash && lockSettingsTab);
+  }
+  saveSettings();
+  return {
+    hasPassword: Boolean(remoteAccessPasswordHash),
+    lockSettingsTab: Boolean(remoteAccessPasswordHash && lockRemoteSettingsTab),
+  };
+});
+
+try { ipcMain.removeHandler('verify-remote-security-password'); } catch (_) {}
+ipcMain.handle('verify-remote-security-password', (event, password) => ({
+  ok: verifyRemotePassword(password),
+}));
 
 try { ipcMain.removeHandler('sync-templates-to-remote'); } catch (_) {}
 ipcMain.handle('sync-templates-to-remote', (event, templates = [], selectedId = null, step = null) => {
@@ -223,6 +327,7 @@ server.get('/share/:sessionId', (req, res) => {
   const stripExists = fs.existsSync(stripPath);
   const loopFile = `loop_${sessionId}.gif`;
   const loopExists = fs.existsSync(path.join(OUTPUT_DIR, loopFile));
+  const reelFile = findReelFilename(sessionId, files);
 
   const rawFiles = getRawFilesForSession(sessionId, stripPath);
 
@@ -307,6 +412,15 @@ server.get('/share/:sessionId', (req, res) => {
     <a class="dl-btn primary" href="${base}/download/${loopFile}">⬇ Download Boomerang</a>
   </div>` : ''}
 
+  ${reelFile ? `
+  <div class="section">
+    <h2>9:16 Vertical Reel</h2>
+    <div class="strip-wrap">
+      <video src="${base}/photos/${reelFile}" controls autoplay loop muted playsinline style="width:100%;aspect-ratio:9/16;object-fit:cover;display:block;background:#0d0d12;"></video>
+    </div>
+    <a class="dl-btn primary" href="${base}/download/${reelFile}">⬇ Download Vertical Reel</a>
+  </div>` : ''}
+
   ${rawFiles.length > 0 ? `
   <div class="section">
     <h2>Individual Shots (${rawFiles.length})</h2>
@@ -329,7 +443,7 @@ server.get('/download/:filename', (req, res) => {
 
 function startServer() {
   server.use('/photos', (req, res, next) => express.static(OUTPUT_DIR)(req, res, next));
-  server.listen(PORT, () => console.log(`Express listening on :${PORT}`));
+  server.listen(PORT, '0.0.0.0', () => console.log(`Express listening on 0.0.0.0:${PORT}`));
 }
 
 function configurePaths() {
@@ -341,6 +455,8 @@ function configurePaths() {
   configureCloudinary();
   let saved = {};
   try { saved = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')); } catch {}
+  remoteAccessPasswordHash = typeof saved.remotePasswordHash === 'string' ? saved.remotePasswordHash : '';
+  lockRemoteSettingsTab = Boolean(remoteAccessPasswordHash && saved.lockRemoteSettingsTab);
   const defaultOutput = fs.existsSync('D:\\') ? preferred : path.join(app.getPath('pictures'), 'PhotoBooth_Output');
   OUTPUT_DIR = saved.outputDir || defaultOutput;
   const candidates = [
@@ -462,13 +578,26 @@ function getCloudAttachmentUrl(url) {
   }
 }
 
-function buildCloudViewerUrl({ stripUrl, rawUrls, boomerangUrl }) {
+function buildCloudViewerUrl({ stripUrl, rawUrls, boomerangUrl, reelUrl }) {
   const viewer = (cloudConfig.viewerUrl || '').trim();
   if (!viewer) {
     return getCloudAttachmentUrl(stripUrl);
   }
   const separator = viewer.includes('?') ? '&' : '?';
-  return `${viewer}${separator}strip=${encodeURIComponent(stripUrl)}&raws=${encodeURIComponent(JSON.stringify(rawUrls))}&gif=${encodeURIComponent(boomerangUrl || '')}`;
+  return `${viewer}${separator}strip=${encodeURIComponent(stripUrl)}&raws=${encodeURIComponent(JSON.stringify(rawUrls))}&gif=${encodeURIComponent(boomerangUrl || '')}&reel=${encodeURIComponent(reelUrl || '')}`;
+}
+
+function findReelFilename(sessionId, files = null) {
+  if (!OUTPUT_DIR || !sessionId) return null;
+  let list = files;
+  if (!list) {
+    try { list = fs.readdirSync(OUTPUT_DIR); } catch { return null; }
+  }
+  const mp4 = `reel_${sessionId}.mp4`;
+  if (list.includes(mp4)) return mp4;
+  const webm = `reel_${sessionId}.webm`;
+  if (list.includes(webm)) return webm;
+  return null;
 }
 
 function getRawFilesForSession(sessionId, stripPath = null) {
@@ -531,9 +660,10 @@ function getRawFilesForSession(sessionId, stripPath = null) {
     .sort();
 }
 
-function hasCloudAssetCache(session, expectedRawCount = 0) {
+function hasCloudAssetCache(session, expectedRawCount = 0, expectReel = false) {
   if (!session || !session.stripUrl || !Array.isArray(session.rawUrls)) return false;
   if (!Object.prototype.hasOwnProperty.call(session, 'boomerangUrl')) return false;
+  if (expectReel && !session.reelUrl) return false;
   if (expectedRawCount > 0 && session.rawUrls.length === 0) return false;
   return true;
 }
@@ -599,6 +729,8 @@ function saveSettings() {
       ...existing,
       outputDir: OUTPUT_DIR,
       digiCamControlPath: DIGI_CAM_DIR,
+      remotePasswordHash: remoteAccessPasswordHash,
+      lockRemoteSettingsTab: Boolean(remoteAccessPasswordHash && lockRemoteSettingsTab),
     }, null, 2));
   } catch (err) {
     console.warn('[settings] Could not save settings:', err.message);
@@ -608,17 +740,51 @@ function saveSettings() {
 function updateDigiCommands() {
   DIGI_CMD = DIGI_CAM_DIR ? path.join(DIGI_CAM_DIR, 'CameraControlCmd.exe') : '';
   DIGI_REMOTE = DIGI_CAM_DIR ? path.join(DIGI_CAM_DIR, 'CameraControlRemoteCmd.exe') : '';
+  DIGI_GUI = DIGI_CAM_DIR ? path.join(DIGI_CAM_DIR, 'CameraControl.exe') : '';
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
-function getLocalIPv4Address() {
+const VIRTUAL_IFACE_RE = /vethernet|hyper-v|virtualbox|vmware|wsl|docker|zerotier|tailscale|wireguard|openvpn|nord|hamachi|bluetooth|loopback|pseudo/i;
+
+function isPrivateLanIPv4(ip) {
+  return /^192\.168\./.test(ip)
+    || /^10\./.test(ip)
+    || /^172\.(1[6-9]|2\d|3[01])\./.test(ip);
+}
+
+function scoreNetworkInterface(name, address) {
+  if (!address || address.startsWith('169.254.')) return -1000;
+  let score = 0;
+  if (!VIRTUAL_IFACE_RE.test(name)) score += 100;
+  if (/wi-?fi|wlan|wireless/i.test(name)) score += 50;
+  else if (/ethernet|lan/i.test(name)) score += 30;
+  if (/^192\.168\./.test(address)) score += 20;
+  else if (isPrivateLanIPv4(address)) score += 10;
+  return score;
+}
+
+function getLocalIPv4Candidates() {
   const ifaces = os.networkInterfaces();
+  const list = [];
   for (const name of Object.keys(ifaces)) {
-    for (const iface of ifaces[name]) {
-      if (iface.family === 'IPv4' && !iface.internal) return iface.address;
+    for (const iface of ifaces[name] || []) {
+      const isIPv4 = iface.family === 'IPv4' || iface.family === 4;
+      if (!isIPv4 || iface.internal) continue;
+      if (iface.address.startsWith('169.254.')) continue;
+      list.push({
+        name,
+        address: iface.address,
+        score: scoreNetworkInterface(name, iface.address),
+      });
     }
   }
-  return '127.0.0.1';
+  list.sort((a, b) => b.score - a.score);
+  return list;
+}
+
+function getLocalIPv4Address() {
+  const candidates = getLocalIPv4Candidates();
+  return candidates[0]?.address || '127.0.0.1';
 }
 
 // Generates URLs for a given filename
@@ -1224,6 +1390,74 @@ function triggerDslrCapture(rawFilepath) {
   return run;
 }
 
+async function startDslrLiveView() {
+  if (!DIGI_CAM_DIR) {
+    return { available: false, guiRunning: false, canLaunchGui: false, reason: 'digiCamControl not configured' };
+  }
+  const canLaunchGui = Boolean(DIGI_GUI && fs.existsSync(DIGI_GUI));
+  try {
+    const probe = await httpGetText(`${DIGI_WS_BASE}/session.json`, 700);
+    if (probe.statusCode >= 400) {
+      const guiRunning = await isDigiGuiRunning();
+      return { available: false, guiRunning, canLaunchGui };
+    }
+  } catch {
+    const guiRunning = await isDigiGuiRunning();
+    return { available: false, guiRunning, canLaunchGui };
+  }
+
+  try {
+    await httpGetText(`${DIGI_WS_BASE}/?CMD=LiveViewWnd_Show`, 1500);
+  } catch (_) {}
+  setTimeout(() => {
+    httpGetText(`${DIGI_WS_BASE}/?CMD=All_Minimize`, 1000).catch(() => {});
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try { mainWindow.focus(); } catch (_) {}
+    }
+  }, 350);
+
+  return {
+    available: true,
+    guiRunning: true,
+    canLaunchGui,
+    streamUrl: `${DIGI_WS_BASE}/liveview.jpg`,
+  };
+}
+
+async function stopDslrLiveView() {
+  try {
+    await httpGetText(`${DIGI_WS_BASE}/?CMD=LiveViewWnd_Hide`, 800);
+    return { stopped: true };
+  } catch {
+    return { stopped: false };
+  }
+}
+
+async function launchDigiCamControlGui() {
+  if (!DIGI_GUI || !fs.existsSync(DIGI_GUI)) {
+    throw new Error('CameraControl.exe was not found in the selected digiCamControl directory.');
+  }
+  if (!(await isDigiGuiRunning())) {
+    const child = spawn(DIGI_GUI, [], {
+      detached: true,
+      stdio: 'ignore',
+      cwd: DIGI_CAM_DIR,
+    });
+    child.unref();
+  }
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    try {
+      const probe = await httpGetText(`${DIGI_WS_BASE}/session.json`, 500);
+      if (probe.statusCode < 400) {
+        return startDslrLiveView();
+      }
+    } catch (_) {}
+    await new Promise(r => setTimeout(r, 400));
+  }
+  return startDslrLiveView();
+}
+
 // ─── Electron boilerplate ─────────────────────────────────────────────────────
 if (require('electron-squirrel-startup')) app.quit();
 
@@ -1410,9 +1644,12 @@ app.whenReady().then(() => {
     if (!fs.existsSync(stripPath)) throw new Error('Final strip not found for this session.');
 
     const rawFiles = getRawFilesForSession(sessionId, stripPath);
+    const loopFile = `loop_${sessionId}.gif`;
+    const loopPath = path.join(OUTPUT_DIR, loopFile);
+    const reelFile = findReelFilename(sessionId);
 
     const cachedSession = getCloudSessions()[sessionId];
-    if (hasCloudAssetCache(cachedSession, rawFiles.length)) {
+    if (hasCloudAssetCache(cachedSession, rawFiles.length, Boolean(reelFile))) {
       const cloudShareUrl = buildCloudViewerUrl(cachedSession);
       if (cachedSession.cloudShareUrl !== cloudShareUrl) {
         saveCloudSession(sessionId, { ...cachedSession, cloudShareUrl });
@@ -1420,35 +1657,46 @@ app.whenReady().then(() => {
       return { ...cachedSession, cloudShareUrl, cached: true };
     }
 
-    const loopFile = `loop_${sessionId}.gif`;
-    const loopPath = path.join(OUTPUT_DIR, loopFile);
-
     let stripUrl = cachedSession?.stripUrl;
     if (!stripUrl) {
       const uploadResult = await uploadCloudResource(stripPath, sessionId);
       stripUrl = uploadResult.secure_url;
     }
 
+    const cachedRawUrls = Array.isArray(cachedSession?.rawUrls) ? cachedSession.rawUrls : [];
+    const needRawUpload = rawFiles.length > 0 && cachedRawUrls.length !== rawFiles.length;
+
     let boomerangUrl = cachedSession?.boomerangUrl || null;
     const needLoopUpload = fs.existsSync(loopPath) && !boomerangUrl;
+    let reelUrl = cachedSession?.reelUrl || null;
+    const needReelUpload = Boolean(reelFile) && !reelUrl;
 
     const filesToUpload = [
-      ...rawFiles,
-      ...(needLoopUpload ? [loopFile] : [])
+      ...(needRawUpload ? rawFiles : []),
+      ...(needLoopUpload ? [loopFile] : []),
+      ...(needReelUpload ? [reelFile] : []),
     ];
 
     const secondaryResults = await Promise.allSettled(
       filesToUpload.map(file => uploadCloudResource(path.join(OUTPUT_DIR, file), sessionId))
     );
 
-    const rawUrls = secondaryResults
-      .slice(0, rawFiles.length)
-      .filter(result => result.status === 'fulfilled')
-      .map(result => result.value.secure_url);
+    const rawUploadCount = needRawUpload ? rawFiles.length : 0;
+    const rawUrls = needRawUpload
+      ? secondaryResults
+        .slice(0, rawUploadCount)
+        .filter(result => result.status === 'fulfilled')
+        .map(result => result.value.secure_url)
+      : cachedRawUrls;
 
+    let extraIndex = rawUploadCount;
     if (needLoopUpload) {
-      const loopResult = secondaryResults[rawFiles.length];
+      const loopResult = secondaryResults[extraIndex++];
       boomerangUrl = loopResult?.status === 'fulfilled' ? loopResult.value.secure_url : null;
+    }
+    if (needReelUpload) {
+      const reelResult = secondaryResults[extraIndex++];
+      reelUrl = reelResult?.status === 'fulfilled' ? reelResult.value.secure_url : null;
     }
 
     secondaryResults.forEach((result, index) => {
@@ -1458,11 +1706,11 @@ app.whenReady().then(() => {
       }
     });
 
-    const cloudShareUrl = buildCloudViewerUrl({ stripUrl, rawUrls, boomerangUrl });
-    const cloudSession = { cloudShareUrl, stripUrl, rawUrls, boomerangUrl };
+    const cloudShareUrl = buildCloudViewerUrl({ stripUrl, rawUrls, boomerangUrl, reelUrl });
+    const cloudSession = { cloudShareUrl, stripUrl, rawUrls, boomerangUrl, reelUrl };
     saveCloudSession(sessionId, cloudSession);
     cleanupExpiredCloudSessions().catch(error => { logCloudError('post-upload cleanup', error); });
-    return { ...cloudSession, loopUrl: boomerangUrl, cached: false };
+    return { ...cloudSession, loopUrl: boomerangUrl, reelUrl, cached: false };
   });
 
   ipcMain.handle('get-system-printers', async () => {
@@ -1577,6 +1825,10 @@ app.whenReady().then(() => {
     await triggerDslrCapture(rawFilepath);
     return rawFilepath;
   });
+
+  ipcMain.handle('start-dslr-liveview', () => startDslrLiveView());
+  ipcMain.handle('stop-dslr-liveview', () => stopDslrLiveView());
+  ipcMain.handle('launch-digicamcontrol', () => launchDigiCamControlGui());
 
   // ── capture-webcam: save base64 frame ──────────────────────────────────────
   ipcMain.handle('capture-webcam', async (event, base64Data, sessionTs, shotIdx) => {
@@ -1736,6 +1988,24 @@ app.whenReady().then(() => {
     };
   });
 
+  // ── save-session-reel: store 9:16 vertical reel video ───────────────────────
+  ipcMain.handle('save-session-reel', async (event, { sessionTs, buffer, ext = 'mp4' } = {}) => {
+    if (typeof sessionTs !== 'string' || !sessionTs || sessionTs !== path.basename(sessionTs)) {
+      throw new Error('Invalid session timestamp.');
+    }
+    const safeExt = ext === 'webm' ? 'webm' : 'mp4';
+    fs.mkdirSync(OUTPUT_DIR, { recursive: true });
+    const reelFilename = `reel_${sessionTs}.${safeExt}`;
+    const reelFilepath = path.join(OUTPUT_DIR, reelFilename);
+    const data = buffer instanceof Uint8Array ? Buffer.from(buffer) : Buffer.from(buffer || []);
+    if (data.length === 0) throw new Error('Empty reel buffer.');
+    fs.writeFileSync(reelFilepath, data);
+    return {
+      filename: reelFilename,
+      reelUrl: `http://localhost:${PORT}/photos/${reelFilename}`,
+    };
+  });
+
   // ── list-sessions ───────────────────────────────────────────────────────────
   ipcMain.handle('list-sessions', async () => {
     if (!fs.existsSync(OUTPUT_DIR)) return [];
@@ -1762,6 +2032,7 @@ app.whenReady().then(() => {
       const thumbExists = fs.existsSync(path.join(OUTPUT_DIR, thumbFile));
       const loopFile = `loop_${ts}.gif`;
       const loopExists = fs.existsSync(path.join(OUTPUT_DIR, loopFile));
+      const reelFile = findReelFilename(ts, files);
 
       const cachedSession = getCloudSessions()[ts];
       return {
@@ -1773,15 +2044,17 @@ app.whenReady().then(() => {
                          : `http://localhost:${PORT}/photos/${stripFile}`,
         stripUrl:      `http://localhost:${PORT}/photos/${stripFile}`,
         loopUrl:       loopExists ? `http://localhost:${PORT}/photos/${loopFile}` : null,
+        reelUrl:       reelFile ? `http://localhost:${PORT}/photos/${reelFile}` : null,
         shareUrl:      `http://${ip}:${PORT}/share/${ts}`,
         cloudShareUrl: (cachedSession && cachedSession.stripUrl)
                          ? buildCloudViewerUrl(cachedSession)
                          : (cachedSession?.cloudShareUrl || null),
-        cloudAssets: cachedSession && hasCloudAssetCache(cachedSession, rawFiles.length)
+        cloudAssets: cachedSession && hasCloudAssetCache(cachedSession, rawFiles.length, Boolean(reelFile))
           ? {
             stripUrl: cachedSession.stripUrl,
             rawUrls: cachedSession.rawUrls,
             boomerangUrl: cachedSession.boomerangUrl,
+            reelUrl: cachedSession.reelUrl || null,
           }
           : null,
         rawShots: rawFiles.sort((a, b) => a.mtime - b.mtime).map(r => ({
@@ -2164,7 +2437,7 @@ app.whenReady().then(() => {
         doPrint();
       });
 
-      return { printFile, paperType: effectivePaper, printQuality: effectiveQuality, stripLayout: effectiveLayout };
+      return { printFile, paperType: effectivePaper, printQuality: effectiveQuality, stripLayout: effectiveLayout, isLandscape };
     } finally {
       if (!printWin.isDestroyed()) {
         printWin.destroy();
