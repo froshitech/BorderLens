@@ -433,6 +433,29 @@ server.get('/share/:sessionId', (req, res) => {
   res.type('html').send(html);
 });
 
+// ── /dslr-liveview.jpg — CORS-enabled proxy for DSLR Live View & burst capture ─
+server.get('/dslr-liveview.jpg', (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cache-Control', 'no-store');
+  const targetUrl = `${DIGI_WS_BASE}/liveview.jpg`;
+  const upstreamReq = http.get(targetUrl, { timeout: 1200 }, (upstream) => {
+    if (upstream.statusCode >= 400) {
+      res.status(upstream.statusCode).end();
+      upstream.resume();
+      return;
+    }
+    res.setHeader('Content-Type', upstream.headers['content-type'] || 'image/jpeg');
+    upstream.pipe(res);
+  });
+  upstreamReq.on('timeout', () => {
+    upstreamReq.destroy();
+    if (!res.headersSent) res.status(504).end();
+  });
+  upstreamReq.on('error', () => {
+    if (!res.headersSent) res.status(503).end();
+  });
+});
+
 // ── /download/:filename — force-download any output file ─────────────────────
 server.get('/download/:filename', (req, res) => {
   const safeName = path.basename(req.params.filename);
@@ -1479,7 +1502,7 @@ async function startDslrLiveView() {
     available: true,
     guiRunning: true,
     canLaunchGui,
-    streamUrl: `${DIGI_WS_BASE}/liveview.jpg`,
+    streamUrl: `http://localhost:${PORT}/dslr-liveview.jpg`,
   };
 }
 

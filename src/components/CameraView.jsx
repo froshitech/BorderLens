@@ -9,7 +9,7 @@ import {
 } from '@solar-icons/react';
 
 export default function CameraView({
-  mode, videoRef, mirror, isStreamReady, digiCamControlAvailable = true,
+  mode, videoRef, dslrLiveImgRef, mirror, isStreamReady, digiCamControlAvailable = true,
   dslrLiveState = {}, onRetryDslrLiveView, onLaunchDigiCamControl,
   isCapturing, isCounting, countdown, betweenShotsCountdown = null,
   shotCount, capturedCount, currentShotIdx, retakingIdx, captureDisabled, onStart, onBack, error, rawFrames = [],
@@ -35,6 +35,7 @@ export default function CameraView({
       if (cancelled) return;
       const url = `${dslrLiveState.streamUrl}?t=${Date.now()}`;
       const img = new Image();
+      img.crossOrigin = 'anonymous';
       img.onload = () => {
         if (cancelled) return;
         setDslrFrameUrl(url);
@@ -111,6 +112,8 @@ export default function CameraView({
         ) : dslrFrameUrl ? (
           <div className="live-dslr-stream-wrap">
             <img
+              ref={dslrLiveImgRef}
+              crossOrigin="anonymous"
               src={dslrFrameUrl}
               alt="DSLR Live Preview"
               className="live-video"

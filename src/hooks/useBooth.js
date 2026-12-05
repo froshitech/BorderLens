@@ -117,6 +117,7 @@ export default function useBooth() {
 
   // ── Refs ─────────────────────────────────────────────────────────────────────
   const videoRef          = useRef(null);
+  const dslrLiveImgRef    = useRef(null);
   const streamRef         = useRef(null);
   const activeStreamRef   = useRef(null);
   const countdownTimerRef = useRef(null);
@@ -376,30 +377,44 @@ export default function useBooth() {
     return collected;
   };
 
-  const captureWebcamBurstFrame = () => {
-    const video = videoRef.current;
-    if (!video || !video.videoWidth || !video.videoHeight) return null;
+  const captureBurstFrame = () => {
+    let source = null;
+    let srcW = 0;
+    let srcH = 0;
+    if (modeRef.current === 'webcam') {
+      const video = videoRef.current;
+      if (!video || !video.videoWidth || !video.videoHeight) return null;
+      source = video;
+      srcW = video.videoWidth;
+      srcH = video.videoHeight;
+    } else {
+      const img = dslrLiveImgRef.current;
+      if (!img || !img.complete || !img.naturalWidth || !img.naturalHeight) return null;
+      source = img;
+      srcW = img.naturalWidth;
+      srcH = img.naturalHeight;
+    }
     const maxW = 420;
-    const scale = Math.min(1, maxW / video.videoWidth);
+    const scale = Math.min(1, maxW / srcW);
     const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
-    canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+    canvas.width = Math.max(1, Math.round(srcW * scale));
+    canvas.height = Math.max(1, Math.round(srcH * scale));
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
-    if (mirrorRef.current) {
+    if (mirrorRef.current && modeRef.current === 'webcam') {
       ctx.translate(canvas.width, 0);
       ctx.scale(-1, 1);
     }
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
     return canvas.toDataURL('image/jpeg', 0.72);
   };
 
   const startMotionBurstSampler = () => {
     stopMotionBurstSampler(false);
-    if (!reelEnabledRef.current || modeRef.current !== 'webcam') return;
+    if (!reelEnabledRef.current) return;
     const sample = () => {
       try {
-        const frameDataUrl = captureWebcamBurstFrame();
+        const frameDataUrl = captureBurstFrame();
         if (!frameDataUrl) return;
         motionBurstRef.current.push(frameDataUrl);
         if (motionBurstRef.current.length > 14) {
@@ -566,16 +581,17 @@ export default function useBooth() {
         if (captureSequenceRef.current !== sequence || step !== 'LIVE_VIEW') return;
         const motionFrames = stopMotionBurstSampler(true);
         let rawPath;
+        let webcamSnap = null;
         if (currentMode === 'webcam') {
-          const snapDataUrl = captureWebcamFrame();
-          rawPath = await window.electronAPI.captureWebcam(snapDataUrl, ts, shotIdx);
-          if (motionFrames.length > 0) motionFrames.push(snapDataUrl);
+          webcamSnap = captureWebcamFrame();
+          rawPath = await window.electronAPI.captureWebcam(webcamSnap, ts, shotIdx);
         } else {
           rawPath = await window.electronAPI.captureDslr(ts, shotIdx);
         }
         if (captureSequenceRef.current !== sequence || step !== 'LIVE_VIEW') return;
         const rawFilename = rawPath.split(/[\\/]/).pop();
         const frameUrl    = `http://localhost:3001/photos/${rawFilename}`;
+        if (motionFrames.length > 0) motionFrames.push(webcamSnap || frameUrl);
         collectedFrames.push({ path: rawPath, url: frameUrl, motionFrames });
         setRawFrames([...collectedFrames]);
         if (flashEnabled) {
@@ -679,15 +695,16 @@ export default function useBooth() {
       if (captureSequenceRef.current !== sequence || step !== 'LIVE_VIEW') return;
       const motionFrames = stopMotionBurstSampler(true);
       let rawPath;
+      let webcamSnap = null;
       if (mode === 'webcam') {
-        const snapDataUrl = captureWebcamFrame();
-        rawPath = await window.electronAPI.captureSingleShot('webcam', snapDataUrl, sessionTs, idx);
-        if (motionFrames.length > 0) motionFrames.push(snapDataUrl);
+        webcamSnap = captureWebcamFrame();
+        rawPath = await window.electronAPI.captureSingleShot('webcam', webcamSnap, sessionTs, idx);
       } else {
         rawPath = await window.electronAPI.captureSingleShot('dslr', null, sessionTs, idx);
       }
       if (captureSequenceRef.current !== sequence || step !== 'LIVE_VIEW') return;
       const frameUrl = `http://localhost:3001/photos/${rawPath.split(/[\\/]/).pop()}?v=${Date.now()}`;
+      if (motionFrames.length > 0) motionFrames.push(webcamSnap || frameUrl);
       if (flashEnabled) {
         setShowFlash(true);
         setTimeout(() => setShowFlash(false), FLASH_DURATION_MS);
@@ -1278,7 +1295,7 @@ export default function useBooth() {
     builtinTemplates, hiddenBuiltins, customTemplates, activeTheme, customAccent, setActiveTheme, setCustomAccent,
     saveCustomTemplate, handlePickCustomTemplate, handleRemoveCustomTemplate, toggleBuiltin, toggleCustomTemplate, updateCustomTemplateLayout, updateCustomTemplateSlots, updateCustomTemplateFitMode, renameTemplate, addCustomTemplateSlot, deleteCustomTemplateSlot, detectCustomTemplateSlots, openTemplateEditor, closeTemplateEditor,
     templateEditorId, editorTemplate: allTemplates.find(template => template.id === templateEditorId) || allTemplates[0] || null,
-    allTemplates, handleTemplateSelect, allVisibleTpls, videoRef, isStreamReady, dslrLiveState, refreshDslrLiveView, launchDigiCamControlForLiveView, isCapturing, isCounting, countdown, betweenShotsCountdown, shotCount, capturedCount, currentShotIdx,
+    allTemplates, handleTemplateSelect, allVisibleTpls, videoRef, dslrLiveImgRef, isStreamReady, dslrLiveState, refreshDslrLiveView, launchDigiCamControlForLiveView, isCapturing, isCounting, countdown, betweenShotsCountdown, shotCount, capturedCount, currentShotIdx,
     captureDisabled, handleBackToTemplates, handleTakePhoto, switchDevice, error, retakingIdx, isRetaking, autoProceedSec, handleRetakeSingleShot,
     templateThumbSrc, templateInfo, clearAutoProceed, startAutoProceed, generateStrip, sessionTs, handlePrinterSave, handlePrinterTest,
     paperType, setPaperType, printQuality, setPrintQuality, stripLayout, setStripLayout, silentPrint, setSilentPrint, handleOpenPrinterPreferences,
