@@ -479,7 +479,7 @@ export default function SettingsView({
                     <input
                       type="text"
                       className="settings-text-input"
-                      placeholder="e.g. Mia's 18th Birthday • Dec 2026"
+                      placeholder="e.g. ITSC Week 2026 • IT Days Photobooth"
                       maxLength={80}
                       value={brandTitleInput}
                       onChange={e => setBrandTitleInput(e.target.value)}
@@ -490,7 +490,7 @@ export default function SettingsView({
                     <input
                       type="text"
                       className="settings-text-input"
-                      placeholder="e.g. Pick a frame to begin!"
+                      placeholder="e.g. ITSC Event Booth — Pick a frame to begin!"
                       maxLength={140}
                       value={brandSubtitleInput}
                       onChange={e => setBrandSubtitleInput(e.target.value)}
@@ -535,8 +535,7 @@ export default function SettingsView({
                     )}
                     <button
                       type="button"
-                      className="cta-btn"
-                      style={{ padding: '0.55rem 1.15rem', fontSize: '0.88rem' }}
+                      className="settings-primary-btn"
                       onClick={async () => {
                         await onSaveEventBranding?.({ title: brandTitleInput, subtitle: brandSubtitleInput, clearLogo: false });
                         setBrandMsg('Branding saved!');
@@ -1510,8 +1509,7 @@ export default function SettingsView({
                     </button>
                     <button
                       type="button"
-                      className="cta-btn"
-                      style={{ padding: '0.5rem 1.05rem', fontSize: '0.86rem' }}
+                      className="settings-primary-btn"
                       onClick={async () => {
                         try {
                           const res = await onExportAnalyticsCsv?.();
