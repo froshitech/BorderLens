@@ -298,7 +298,7 @@ export default function GalleryView({ sessions, sessionsLoading, activeSession, 
                       <span style={{ fontSize: '0.75rem', color: '#64748b' }}>Uploading…</span>
                     </div>
                   ) : (
-                    <QRCodeSVG value={cloudShareUrl || activeSession.shareUrl} size={150} bgColor="#ffffff" fgColor="#1e2022" level="H" />
+                    <QRCodeSVG value={cloudShareUrl || activeSession.shareUrl} size={150} bgColor="#ffffff" fgColor="#1e2022" level="M" />
                   )}
                 </button>
                 <p className="qr-status" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem' }}>
@@ -387,7 +387,7 @@ export default function GalleryView({ sessions, sessionsLoading, activeSession, 
               </div>
               {qrExpanded && <div className="qr-modal" role="presentation" onClick={() => setQrExpanded(false)}>
                 <div className="qr-modal-card" onClick={event => event.stopPropagation()}>
-                  <QRCodeSVG value={cloudShareUrl || activeSession.shareUrl} size={Math.min(window.innerWidth * 0.72, 520)} bgColor="#ffffff" fgColor="#1e2022" level="H" />
+                  <QRCodeSVG value={cloudShareUrl || activeSession.shareUrl} size={Math.min(window.innerWidth * 0.72, 520)} bgColor="#ffffff" fgColor="#1e2022" level="M" />
                   <p>Scan to save your photos</p>
                 </div>
               </div>}

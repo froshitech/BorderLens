@@ -584,6 +584,65 @@ function buildCloudViewerUrl({ stripUrl, rawUrls, boomerangUrl, reelUrl }) {
     return getCloudAttachmentUrl(stripUrl);
   }
   const separator = viewer.includes('?') ? '&' : '?';
+
+  const stripMatch = String(stripUrl || '').match(
+    /^https:\/\/res\.cloudinary\.com\/([^/]+)\/image\/upload\/v(\d+)\/photobooth\/([^/]+)\/strip_\3\.jpg$/i
+  );
+  if (stripMatch) {
+    const [, cloud, stripVer, sess] = stripMatch;
+    const prefixImg = `https://res.cloudinary.com/${cloud}/image/upload/`;
+    const prefixVid = `https://res.cloudinary.com/${cloud}/video/upload/`;
+    const folder = `/photobooth/${sess}/`;
+
+    let canCompactAll = true;
+    const rawTokens = (Array.isArray(rawUrls) ? rawUrls : []).map((u) => {
+      const str = String(u || '');
+      if (str.startsWith(prefixImg) && str.includes(folder)) {
+        const rest = str.slice(prefixImg.length);
+        const shortM = rest.match(new RegExp(`^v(\\d+)/photobooth/${sess.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/raw_(webcam|dslr)_${sess.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}_(\\d+)\\.jpg$`, 'i'));
+        if (shortM) {
+          return `${shortM[2].toLowerCase() === 'webcam' ? 'w' : 'd'}${shortM[1]}_${shortM[3]}`;
+        }
+        const genM = rest.match(new RegExp(`^v(\\d+)/photobooth/${sess.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/([^/]+)$`));
+        if (genM) {
+          return `f${genM[1]}/${genM[2]}`;
+        }
+      }
+      canCompactAll = false;
+      return str;
+    });
+
+    let gfToken = '';
+    if (boomerangUrl) {
+      const gfM = String(boomerangUrl).match(
+        new RegExp(`^${prefixImg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}v(\\d+)/photobooth/${sess.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/loop_${sess.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.gif$`, 'i')
+      );
+      if (gfM) gfToken = gfM[1];
+      else canCompactAll = false;
+    }
+
+    let rlToken = '';
+    if (reelUrl) {
+      const rlM = String(reelUrl).match(
+        new RegExp(`^${prefixVid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}v(\\d+)/photobooth/${sess.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/reel_${sess.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.(mp4|webm)$`, 'i')
+      );
+      if (rlM) rlToken = `${rlM[1]}.${rlM[2].toLowerCase()}`;
+      else canCompactAll = false;
+    }
+
+    if (canCompactAll) {
+      const parts = [
+        `c=${encodeURIComponent(cloud)}`,
+        `p=${encodeURIComponent(sess)}`,
+        `st=${stripVer}`,
+      ];
+      if (gfToken) parts.push(`gf=${gfToken}`);
+      if (rlToken) parts.push(`rl=${rlToken}`);
+      if (rawTokens.length) parts.push(`r=${rawTokens.join(',')}`);
+      return `${viewer}${separator}${parts.join('&')}`;
+    }
+  }
+
   return `${viewer}${separator}strip=${encodeURIComponent(stripUrl)}&raws=${encodeURIComponent(JSON.stringify(rawUrls))}&gif=${encodeURIComponent(boomerangUrl || '')}&reel=${encodeURIComponent(reelUrl || '')}`;
 }
 

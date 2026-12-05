@@ -90,11 +90,40 @@
   </main>
   <script>
     const params = new URLSearchParams(window.location.search);
-    const strip = params.get('strip');
-    const gif = params.get('gif');
-    const reel = params.get('reel');
+    const c = params.get('c');
+    const p = params.get('p');
+    const cloudBase = c && p ? `https://res.cloudinary.com/${encodeURIComponent(c)}` : '';
+    const strip = params.get('strip') || (cloudBase && params.get('st')
+      ? `${cloudBase}/image/upload/v${params.get('st')}/photobooth/${p}/strip_${p}.jpg`
+      : '');
+    const gif = params.get('gif') || (cloudBase && params.get('gf')
+      ? `${cloudBase}/image/upload/v${params.get('gf')}/photobooth/${p}/loop_${p}.gif`
+      : '');
+    const rl = params.get('rl');
+    const reel = params.get('reel') || (cloudBase && rl
+      ? (() => {
+          const [ver, ext = 'mp4'] = rl.split('.');
+          return `${cloudBase}/video/upload/v${ver}/photobooth/${p}/reel_${p}.${ext}`;
+        })()
+      : '');
     let raws = [];
-    try { raws = JSON.parse(params.get('raws') || '[]'); } catch { raws = []; }
+    const compactRaws = params.get('r');
+    if (cloudBase && compactRaws) {
+      raws = compactRaws.split(',').filter(Boolean).map(tok => {
+        const shortMatch = tok.match(/^([wd])(\d+)_(\d+)$/);
+        if (shortMatch) {
+          const cam = shortMatch[1] === 'w' ? 'webcam' : 'dslr';
+          return `${cloudBase}/image/upload/v${shortMatch[2]}/photobooth/${p}/raw_${cam}_${p}_${shortMatch[3]}.jpg`;
+        }
+        const fileMatch = tok.match(/^f(\d+)\/(.+)$/);
+        if (fileMatch) {
+          return `${cloudBase}/image/upload/v${fileMatch[1]}/photobooth/${p}/${fileMatch[2]}`;
+        }
+        return tok;
+      });
+    } else {
+      try { raws = JSON.parse(params.get('raws') || '[]'); } catch { raws = []; }
+    }
 
     function attachmentUrl(value) {
       try {

@@ -55,7 +55,7 @@ export default function ResultView({ resultPhotoUrl, resultShareUrl, resultLoopU
           </h2>
           <p className="action-card-sub">Scan to save on your phone</p>
           <button type="button" className="qr-wrapper qr-wrapper--interactive" onClick={() => setQrExpanded(true)} aria-label="Enlarge QR code">
-            <QRCodeSVG value={qrUrl} size={170} bgColor="#ffffff" fgColor="#1e2022" level="H" />
+            <QRCodeSVG value={qrUrl} size={170} bgColor="#ffffff" fgColor="#1e2022" level="M" />
           </button>
           <p className="qr-status" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem' }}>
             {cloudLoading ? (
@@ -151,7 +151,7 @@ export default function ResultView({ resultPhotoUrl, resultShareUrl, resultLoopU
     </div>
     {qrExpanded && <div className="qr-modal" role="presentation" onClick={() => setQrExpanded(false)}>
       <div className="qr-modal-card" onClick={event => event.stopPropagation()}>
-        <QRCodeSVG value={qrUrl} size={Math.min(window.innerWidth * 0.72, 520)} bgColor="#ffffff" fgColor="#1e2022" level="H" />
+        <QRCodeSVG value={qrUrl} size={Math.min(window.innerWidth * 0.72, 520)} bgColor="#ffffff" fgColor="#1e2022" level="M" />
         <p>Scan to save your photos</p>
       </div>
     </div>}
