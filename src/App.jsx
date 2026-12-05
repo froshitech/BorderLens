@@ -42,7 +42,7 @@ const App = () => {
     eventPrintStats, stripPrintCounts, resetEventPrintStats, updateEventPrintName,
     setError, setActiveFilter, closeSettings, changeTheme, selectOutputFolder, openOutputFolder, selectDigiCamControl,
     handleFilterChange, handleGenerateStrip, dslrLiveImgRef,
-    eventBranding, pickBrandLogo, saveEventBranding,
+    eventBranding, pickBrandLogo, pickBrandBackground, saveEventBranding,
     cloudSyncQueue, cloudSyncProgress, cloudSyncMessage, enqueueCloudSync, markCloudSynced, syncPendingCloudQueue,
     sessionAnalytics, resetSessionAnalytics, exportEventAnalyticsCsv,
   } = useBooth();
@@ -50,9 +50,25 @@ const App = () => {
   const currentTheme = themes[activeTheme] || themes['lavender-dream'];
   const isDark = currentTheme?.mode === 'dark' || isDarkTheme(currentTheme);
   const logoSrc = isDark ? wordmarkLight : wordmarkDark;
+  const showCustomBg = Boolean(
+    eventBranding?.bgDataUrl &&
+    (step === 'TEMPLATE_SELECTION' || step === 'REVIEW_SHOTS' || step === 'RESULT' || step === 'GALLERY')
+  );
 
   return (
-    <div className="studio">
+    <div className={`studio ${showCustomBg ? 'studio--custom-bg' : ''}`}>
+      {showCustomBg && (
+        <div
+          className="studio-custom-bg-layer"
+          style={{ backgroundImage: `url(${eventBranding.bgDataUrl})` }}
+          aria-hidden="true"
+        >
+          <div
+            className="studio-custom-bg-scrim"
+            style={{ opacity: eventBranding.bgOverlayOpacity ?? 0.35 }}
+          />
+        </div>
+      )}
       {showFlash && <div className="flash-overlay" />}
       {lightboxUrl && (
         <div className="lightbox-overlay" onClick={closeLightbox}>
@@ -115,7 +131,7 @@ const App = () => {
             outputDir={outputDir} digiCamControlPath={digiCamControlPath} digiCamControlAvailable={digiCamControlAvailable} printers={printers} selectedPrinter={selectedPrinter} mode={mode} devices={devices} selectedDeviceId={selectedDeviceId} mirror={mirror} shotOverride={shotOverride} countdownDuration={countdownDuration} pauseBetweenShots={pauseBetweenShots} flashEnabled={flashEnabled} reelEnabled={reelEnabled} builtinTemplates={builtinTemplates} hiddenBuiltins={hiddenBuiltins} customTemplates={customTemplates} allVisibleTpls={allVisibleTpls} isPrinting={isPrinting} canTestPrint={Boolean(resultFilename || (activeSession && activeSession.stripFilename))}
             onSelectOutput={selectOutputFolder} onOpenOutput={openOutputFolder} onSelectDigi={selectDigiCamControl}
             themes={themes} activeTheme={activeTheme} customAccent={customAccent} onThemeChange={changeTheme} onAccentChange={setCustomAccent}
-            eventBranding={eventBranding} onPickBrandLogo={pickBrandLogo} onSaveEventBranding={saveEventBranding}
+            eventBranding={eventBranding} onPickBrandLogo={pickBrandLogo} onPickBrandBackground={pickBrandBackground} onSaveEventBranding={saveEventBranding}
             sessions={sessions} sessionAnalytics={sessionAnalytics} onExportAnalyticsCsv={exportEventAnalyticsCsv} onResetSessionAnalytics={resetSessionAnalytics}
             cloudQrMode={cloudQrMode} cloudStatus={cloudStatus} onCloudQrModeChange={setCloudQrMode} onTestCloud={testCloudConnection}
             cloudConfigForm={cloudConfigForm} onSaveCloudConfig={handleSaveCloudConfig} onResetCloudConfig={handleResetCloudConfig}

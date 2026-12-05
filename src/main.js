@@ -27,7 +27,7 @@ let DIGI_GUI = '';
 let activeDslrProcess = null;
 let dslrCaptureLock = Promise.resolve();
 let mainWindow = null;
-let eventBranding = { title: '', subtitle: '', logoPath: '', cloudLogoUrl: '', cloudLogoSig: '' };
+let eventBranding = { title: '', subtitle: '', logoPath: '', cloudLogoUrl: '', cloudLogoSig: '', bgPath: '', bgOverlayOpacity: 0.35 };
 const HIGH_QUALITY_JPEG = { quality: 98, chromaSubsampling: '4:4:4' };
 const HIGH_QUALITY_RESIZE = { kernel: sharp.kernel.lanczos3 };
 const cleanCloudValue = value => String(value || '').trim().replace(/^['"]|['"]$/g, '');
@@ -349,6 +349,11 @@ server.get('/share/:sessionId', (req, res) => {
     <p>${escapeHtml(eventBranding.subtitle || 'Tap a button to save your photos')}</p>
   `;
 
+  const hasCustomBg = Boolean(eventBranding.bgPath && fs.existsSync(eventBranding.bgPath));
+  const bgStyleCss = hasCustomBg
+    ? `background: linear-gradient(rgba(246,247,251,0.82), rgba(246,247,251,0.86)), url('${base}/brand-bg.jpg?t=${encodeURIComponent(eventBranding.cloudLogoSig || '1')}') center/cover fixed no-repeat;`
+    : 'background: #F6F7FB;';
+
   const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -359,7 +364,7 @@ server.get('/share/:sessionId', (req, res) => {
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-      background: #F6F7FB; color: #181A20;
+      ${bgStyleCss} color: #181A20;
       min-height: 100vh; padding: 1.5rem 1rem 3rem;
     }
     header { text-align: center; padding: 1.5rem 0 2rem; }
@@ -450,6 +455,14 @@ server.get('/brand-logo.png', (req, res) => {
   return res.sendFile(eventBranding.logoPath);
 });
 
+server.get('/brand-bg.jpg', (req, res) => {
+  if (!eventBranding.bgPath || !fs.existsSync(eventBranding.bgPath)) {
+    return res.status(404).end();
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  return res.sendFile(eventBranding.bgPath);
+});
+
 // ── /dslr-liveview.jpg — CORS-enabled proxy for DSLR Live View & burst capture ─
 server.get('/dslr-liveview.jpg', (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -498,12 +511,17 @@ function configurePaths() {
   remoteAccessPasswordHash = typeof saved.remotePasswordHash === 'string' ? saved.remotePasswordHash : '';
   lockRemoteSettingsTab = Boolean(remoteAccessPasswordHash && saved.lockRemoteSettingsTab);
   const savedLogoPath = typeof saved.brandLogoPath === 'string' ? saved.brandLogoPath : '';
+  const savedBgPath = typeof saved.brandBgPath === 'string' ? saved.brandBgPath : '';
   eventBranding = {
     title: typeof saved.brandTitle === 'string' ? saved.brandTitle : '',
     subtitle: typeof saved.brandSubtitle === 'string' ? saved.brandSubtitle : '',
     logoPath: savedLogoPath && fs.existsSync(savedLogoPath) ? savedLogoPath : '',
     cloudLogoUrl: typeof saved.brandCloudUrl === 'string' ? saved.brandCloudUrl : '',
     cloudLogoSig: typeof saved.brandCloudSig === 'string' ? saved.brandCloudSig : '',
+    bgPath: savedBgPath && fs.existsSync(savedBgPath) ? savedBgPath : '',
+    bgOverlayOpacity: Number.isFinite(Number(saved.brandBgOverlayOpacity))
+      ? Math.max(0, Math.min(0.9, Number(saved.brandBgOverlayOpacity)))
+      : 0.35,
   };
   const defaultOutput = fs.existsSync('D:\\') ? preferred : path.join(app.getPath('pictures'), 'PhotoBooth_Output');
   OUTPUT_DIR = saved.outputDir || defaultOutput;
@@ -644,11 +662,22 @@ function getBrandLogoDataUrl() {
   }
 }
 
+function getBrandBgDataUrl() {
+  try {
+    if (!eventBranding.bgPath || !fs.existsSync(eventBranding.bgPath)) return '';
+    return `data:image/jpeg;base64,${fs.readFileSync(eventBranding.bgPath).toString('base64')}`;
+  } catch {
+    return '';
+  }
+}
+
 function getPublicBranding() {
   return {
     title: eventBranding.title || '',
     subtitle: eventBranding.subtitle || '',
     logoDataUrl: getBrandLogoDataUrl(),
+    bgDataUrl: getBrandBgDataUrl(),
+    bgOverlayOpacity: eventBranding.bgOverlayOpacity ?? 0.35,
   };
 }
 
@@ -884,6 +913,8 @@ function saveSettings() {
       brandLogoPath: eventBranding.logoPath || '',
       brandCloudUrl: eventBranding.cloudLogoUrl || '',
       brandCloudSig: eventBranding.cloudLogoSig || '',
+      brandBgPath: eventBranding.bgPath || '',
+      brandBgOverlayOpacity: eventBranding.bgOverlayOpacity ?? 0.35,
     }, null, 2));
   } catch (err) {
     console.warn('[settings] Could not save settings:', err.message);
@@ -1728,9 +1759,29 @@ app.whenReady().then(() => {
     return getPublicBranding();
   });
 
-  ipcMain.handle('save-event-branding', (event, { title = '', subtitle = '', clearLogo = false } = {}) => {
+  ipcMain.handle('pick-brand-background', async () => {
+    const { canceled, filePaths } = await dialog.showOpenDialog({
+      title: 'Select Event Background Wallpaper',
+      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+      properties: ['openFile'],
+    });
+    if (canceled || filePaths.length === 0) return null;
+    const targetPath = path.join(app.getPath('userData'), 'event-brand-bg.jpg');
+    await sharp(filePaths[0])
+      .resize({ width: 1920, withoutEnlargement: true })
+      .jpeg({ quality: 88 })
+      .toFile(targetPath);
+    eventBranding.bgPath = targetPath;
+    saveSettings();
+    return getPublicBranding();
+  });
+
+  ipcMain.handle('save-event-branding', (event, { title = '', subtitle = '', clearLogo = false, clearBg = false, bgOverlayOpacity } = {}) => {
     eventBranding.title = String(title || '').trim().slice(0, 80);
     eventBranding.subtitle = String(subtitle || '').trim().slice(0, 140);
+    if (bgOverlayOpacity !== undefined && Number.isFinite(Number(bgOverlayOpacity))) {
+      eventBranding.bgOverlayOpacity = Math.max(0, Math.min(0.9, Number(bgOverlayOpacity)));
+    }
     if (clearLogo) {
       if (eventBranding.logoPath && fs.existsSync(eventBranding.logoPath)) {
         try { fs.unlinkSync(eventBranding.logoPath); } catch (_) {}
@@ -1738,6 +1789,12 @@ app.whenReady().then(() => {
       eventBranding.logoPath = '';
       eventBranding.cloudLogoUrl = '';
       eventBranding.cloudLogoSig = '';
+    }
+    if (clearBg) {
+      if (eventBranding.bgPath && fs.existsSync(eventBranding.bgPath)) {
+        try { fs.unlinkSync(eventBranding.bgPath); } catch (_) {}
+      }
+      eventBranding.bgPath = '';
     }
     saveSettings();
     return getPublicBranding();

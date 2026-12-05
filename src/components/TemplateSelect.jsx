@@ -139,17 +139,13 @@ export default function TemplateSelect({ templates, selectedTemplate, onSelect, 
   const count = templates.length;
   const isSingleRow = count <= 5;
   const hasBrandTitle = Boolean(eventBranding?.title);
-  const hasBrandLogo = Boolean(eventBranding?.logoDataUrl);
 
   return (
     <div className="tpl-screen">
       <div className="tpl-screen-header">
-        {hasBrandLogo && (
-          <img src={eventBranding.logoDataUrl} alt={eventBranding.title || 'Event Logo'} className="tpl-brand-logo" />
-        )}
         <h2 className="tpl-screen-title">{hasBrandTitle ? eventBranding.title : 'Choose Your Template'}</h2>
         <p className="tpl-screen-sub">
-          {eventBranding?.subtitle || (hasBrandTitle ? 'Pick the frame design for your photo strip' : 'Pick the frame design for your photo strip')}
+          {eventBranding?.subtitle || 'Pick the frame design for your photo strip'}
         </p>
       </div>
       {count === 0 ? (

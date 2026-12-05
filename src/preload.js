@@ -41,6 +41,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getBuiltinTemplates: ()     => ipcRenderer.invoke('get-builtin-templates'),
   getSettings:          ()     => ipcRenderer.invoke('get-settings'),
   pickBrandLogo:        ()     => ipcRenderer.invoke('pick-brand-logo'),
+  pickBrandBackground:  ()     => ipcRenderer.invoke('pick-brand-background'),
   saveEventBranding:    (cfg)  => ipcRenderer.invoke('save-event-branding', cfg),
   getCloudStatus:      () => ipcRenderer.invoke('get-cloud-status'),
   getCloudConfig:      () => ipcRenderer.invoke('get-cloud-config'),

@@ -66,7 +66,7 @@ const TABS = [
 
 export default function SettingsView({
   themes = {}, activeTheme, customAccent, onThemeChange, onAccentChange,
-  eventBranding = { title: '', subtitle: '', logoDataUrl: '' }, onPickBrandLogo, onSaveEventBranding,
+  eventBranding = { title: '', subtitle: '', logoDataUrl: '', bgDataUrl: '', bgOverlayOpacity: 0.35 }, onPickBrandLogo, onPickBrandBackground, onSaveEventBranding,
   sessions = [], sessionAnalytics = [], onExportAnalyticsCsv, onResetSessionAnalytics,
   outputDir, digiCamControlPath, digiCamControlAvailable, printers = [], selectedPrinter,
   paperType = 'matte', onPaperTypeChange,
@@ -96,7 +96,14 @@ export default function SettingsView({
   const [remoteTabUnlockError, setRemoteTabUnlockError] = useState('');
   const [brandTitleInput, setBrandTitleInput] = useState(eventBranding?.title || '');
   const [brandSubtitleInput, setBrandSubtitleInput] = useState(eventBranding?.subtitle || '');
+  const [brandBgDimInput, setBrandBgDimInput] = useState(Math.round((eventBranding?.bgOverlayOpacity ?? 0.35) * 100));
   const [brandMsg, setBrandMsg] = useState('');
+
+  useEffect(() => {
+    setBrandTitleInput(eventBranding?.title || '');
+    setBrandSubtitleInput(eventBranding?.subtitle || '');
+    setBrandBgDimInput(Math.round((eventBranding?.bgOverlayOpacity ?? 0.35) * 100));
+  }, [eventBranding?.title, eventBranding?.subtitle, eventBranding?.bgOverlayOpacity]);
   const [storageStats, setStorageStats] = useState(null);
   const [storageLoading, setStorageLoading] = useState(false);
   const [storageMsg, setStorageMsg] = useState('');
@@ -537,7 +544,12 @@ export default function SettingsView({
                       type="button"
                       className="settings-primary-btn"
                       onClick={async () => {
-                        await onSaveEventBranding?.({ title: brandTitleInput, subtitle: brandSubtitleInput, clearLogo: false });
+                        await onSaveEventBranding?.({
+                          title: brandTitleInput,
+                          subtitle: brandSubtitleInput,
+                          bgOverlayOpacity: brandBgDimInput / 100,
+                          clearLogo: false,
+                        });
                         setBrandMsg('Branding saved!');
                         setTimeout(() => setBrandMsg(''), 2500);
                       }}
@@ -545,6 +557,72 @@ export default function SettingsView({
                       Save Branding
                     </button>
                     {brandMsg && <span className="brand-save-feedback">{brandMsg}</span>}
+                  </div>
+                </div>
+
+                <div className="camera-source-divider" />
+
+                <div className="brand-logo-row" style={{ marginTop: '0.5rem' }}>
+                  <div className="brand-logo-preview-box brand-bg-preview-box">
+                    {eventBranding?.bgDataUrl ? (
+                      <img src={eventBranding.bgDataUrl} alt="Event background preview" className="brand-bg-preview-img" />
+                    ) : (
+                      <span className="brand-logo-placeholder">Default Theme Background</span>
+                    )}
+                  </div>
+                  <div className="brand-logo-actions" style={{ flex: 1 }}>
+                    <button
+                      type="button"
+                      className="settings-action-btn"
+                      onClick={async () => {
+                        const updated = await onPickBrandBackground?.();
+                        if (updated?.bgDataUrl) {
+                          setBrandMsg('Background updated!');
+                          setTimeout(() => setBrandMsg(''), 2500);
+                        }
+                      }}
+                    >
+                      Upload Background Wallpaper
+                    </button>
+                    {eventBranding?.bgDataUrl && (
+                      <button
+                        type="button"
+                        className="settings-action-btn settings-action-btn--ghost"
+                        onClick={async () => {
+                          await onSaveEventBranding?.({
+                            title: brandTitleInput,
+                            subtitle: brandSubtitleInput,
+                            bgOverlayOpacity: brandBgDimInput / 100,
+                            clearBg: true,
+                          });
+                          setBrandMsg('Background removed');
+                          setTimeout(() => setBrandMsg(''), 2500);
+                        }}
+                      >
+                        Remove Background
+                      </button>
+                    )}
+                    {eventBranding?.bgDataUrl && (
+                      <label className="brand-bg-dim-control">
+                        <span>Soft Backdrop Tint: {brandBgDimInput}%</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={85}
+                          step={5}
+                          value={brandBgDimInput}
+                          onChange={e => {
+                            const nextVal = Number(e.target.value);
+                            setBrandBgDimInput(nextVal);
+                            onSaveEventBranding?.({
+                              title: brandTitleInput,
+                              subtitle: brandSubtitleInput,
+                              bgOverlayOpacity: nextVal / 100,
+                            });
+                          }}
+                        />
+                      </label>
+                    )}
                   </div>
                 </div>
               </section>

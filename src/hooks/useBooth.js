@@ -18,7 +18,7 @@ export default function useBooth() {
   const [outputDir, setOutputDir] = useState('');
   const [digiCamControlPath, setDigiCamControlPath] = useState('');
   const [digiCamControlAvailable, setDigiCamControlAvailable] = useState(false);
-  const [eventBranding, setEventBranding] = useState({ title: '', subtitle: '', logoDataUrl: '' });
+  const [eventBranding, setEventBranding] = useState({ title: '', subtitle: '', logoDataUrl: '', bgDataUrl: '', bgOverlayOpacity: 0.35 });
   const [mode,           setMode]           = useState(() => lsGet(LS_MODE, 'webcam'));
   const [mirror,         setMirror]         = useState(() => lsGet(LS_MIRROR, true));
   const [shotOverride,   setShotOverride]   = useState(() => lsGet(LS_SHOT_OVERRIDE, null));
@@ -1321,6 +1321,17 @@ export default function useBooth() {
     }
   };
 
+  const pickBrandBackground = async () => {
+    try {
+      const updated = await window.electronAPI.pickBrandBackground?.();
+      if (updated) setEventBranding(updated);
+      return updated;
+    } catch (err) {
+      setError(`Could not load event background: ${err.message}`);
+      return null;
+    }
+  };
+
   const saveEventBranding = async (payload) => {
     try {
       const updated = await window.electronAPI.saveEventBranding?.(payload);
@@ -1516,7 +1527,7 @@ export default function useBooth() {
     handleFilterChange, handleGenerateStrip, cloudQrMode, setCloudQrMode, cloudStatus, testCloudConnection,
     cloudConfigForm, handleSaveCloudConfig, handleResetCloudConfig,
     stopWebcam, stopAllMediaStreams,
-    eventBranding, pickBrandLogo, saveEventBranding,
+    eventBranding, pickBrandLogo, pickBrandBackground, saveEventBranding,
     cloudSyncQueue, cloudSyncProgress, cloudSyncMessage, enqueueCloudSync, markCloudSynced, syncPendingCloudQueue,
     sessionAnalytics, resetSessionAnalytics, exportEventAnalyticsCsv,
   };
